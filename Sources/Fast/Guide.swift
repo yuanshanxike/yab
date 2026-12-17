@@ -63,7 +63,8 @@ enum Guide {
     links.set_default_space (where links go when no rule matches) complete them. native_context's
     linkRoutes lists the rules. A site's own settings, by its host: site.set_dark keeps it light or
     dark, site.keep_awake never puts its tabs to sleep, site.set_engine opens it in Chromium or WebKit
-    (builds with Chromium); native_context's sites lists them.
+    (builds with Chromium), site.set_shield blocks ads and trackers there or stops (stopping asks the
+    user); native_context's sites lists them, and native_context with site reads one site's settings.
     Folders of tabs: native_context's folders and each tab's folderId name them. tabs.group makes one,
     tabs.move_to_folder puts tabs in one, tabs.move_out_of_folder takes tabs out of their folders to the
     top of the space (oneStep: only out of the one they are in), folder.ungroup removes a folder and

@@ -421,6 +421,9 @@ final class NativeControl {
             let host = try darkHost(arguments["site"])
             return ("site-dark:" + host, .string(DarkPages.choice(host) ?? ""))
         case "site.keep_awake": return ("awake-sites", .array(AwakeSites.shared.sites.map(NativeValue.string)))
+        case "site.set_shield":
+            let host = try darkHost(arguments["site"])
+            return ("site-shield:" + host, .bool(!Shield.shared.isPaused(on: host)))
         case "mail.set_enabled": return ("mail-enabled", .bool(browser.prefs.usesMail))
         case "mail.set_notify": return ("mail-notify:" + target, .string(MailNotify.shared.mode(try mailAccount(target)).rawValue))
         case "mail.set_read_statuses":
@@ -508,7 +511,7 @@ final class NativeControl {
         out["selectionCount"] = selection.count
         out["hasMoreSelectedTabs"] = selection.count > 50
         out["permissions"] = ["asking": browser.prefs.agentsAsking.rawValue, "nativeWrite": Self.writable(session),
-                              "userConfirmation": ["space.delete", "mail.disconnect", "mail.connect", "mail.reconnect", "mail.set_read_statuses"],
+                              "userConfirmation": ["space.delete", "mail.disconnect", "mail.connect", "mail.reconnect", "mail.set_read_statuses", "site.set_shield"],
                               "macAccessRequired": false, "policyChangesAllowed": false] as [String: Any]
         out["unresolvedOperations"] = changes.receipts.filter { $0.status == "unknown_outcome" }.suffix(10).map {
             ["action": $0.action, "target": $0.target, "status": $0.status, "message": "Read actual state before attempting this effect again"]
@@ -539,7 +542,10 @@ final class NativeControl {
                              "resourceVersion": changes.version("link-routes", routesState()),
                              "note": "Rules send a site's links from other apps, and links its pages open in new tabs, to a space; they work only with two spaces or more. Small Window for every link from other apps is settings.set.small-links."] as [String: Any]
         out["sites"] = ["keptAwake": AwakeSites.shared.sites, "keptLight": DarkPages.keptLight(),
-                        "engines": EngineRules.available ? SiteEngineSettings.shared.ownRules.map { ["site": $0.host, "engine": $0.kind.rawValue] } : []] as [String: Any]
+                        "engines": EngineRules.available ? SiteEngineSettings.shared.ownRules.map { ["site": $0.host, "engine": $0.kind.rawValue] } : [],
+                        "blockingOff": Array(Shield.shared.paused).sorted(), "blockingEverywhere": browser.prefs.shielded,
+                        "note": "site in native_context reads every setting of one site; site.set_* actions change them"] as [String: Any]
+        if let site = request["site"] as? String, !site.isEmpty { out["site"] = try siteSettings(site, browser: browser) }
         out["fonts"] = try snapshot(action: "pages.set_fonts", target: "app", arguments: [:], browser: browser).1.any
         out["fontsVersion"] = changes.version("fonts", try snapshot(action: "pages.set_fonts", target: "app", arguments: [:], browser: browser).1)
         if section == "catalog" || request["includeCatalog"] as? Bool == true {
@@ -708,6 +714,8 @@ final class NativeControl {
         try ensureIdle(action, target: target, arguments: arguments, browser: browser)
         if ["space.delete", "mail.disconnect", "mail.connect", "mail.reconnect"].contains(action) { return true }
         if action == "mail.set_read_statuses" { return boolean(arguments["value"]) == true }
+        // Blocking back on asks nothing; off is the person's to allow.
+        if action == "site.set_shield" { return boolean(arguments["value"]) == false }
         if action == "tabs.move" {
             let destination = try space(target, browser: browser)
             if destination.id == browser.spaceID { return false }
@@ -773,6 +781,7 @@ final class NativeControl {
         case "live.follow_repo": return "Follow repository"
         case "live.stop": return "Stop updating folder"
         case "mail.set_read_statuses": return "Turn on read statuses"
+        case "site.set_shield": return "Stop blocking ads and trackers"
         default: return "Apply change"
         }
     }
@@ -792,6 +801,9 @@ final class NativeControl {
         }
         if action == "live.add", let source = string(arguments["source"]).flatMap(LiveSource.of) {
             return "Add a live folder of \(source.title) in “\(browser.space.name)”. It reads the site with this space's sign-ins."
+        }
+        if action == "site.set_shield", let host = try? darkHost(arguments["site"]) {
+            return "Stop blocking ads and trackers on \(IDN.shown(host)), as Site Controls' Block ads and trackers does. Pages there load what the lists would block, until it is turned back on."
         }
         if action == "mail.set_read_statuses" { return "Put a tiny picture in mail sent from \(target), so Yab can tell when it was opened. Some mail apps send such mail to spam." }
         if action == "live.follow_repo" { return "Follow \(LiveFolders.repo(string(arguments["repository"]) ?? "") ?? "the repository")'s open pull requests in a live folder of its own." }
@@ -883,6 +895,12 @@ final class NativeControl {
             // as the tab's own menu does.
             else { for kept in awake.sites where site == kept || site.hasSuffix("." + kept) { awake.remove(kept) } }
             guard awake.keeps(URL(string: "https://" + site)) == on else { throw NativeFailure("verification_failed", "The site's sleep was not changed") }
+        case "site.set_shield":
+            let host = try darkHost(arguments["site"]), on = boolean(arguments["value"]) == true
+            // Pages already open keep what they loaded; the next load of
+            // each takes the change, as Settings' switch leaves them.
+            if Shield.shared.isPaused(on: host) == on { _ = browser.pauseShield(host, !on) }
+            guard Shield.shared.isPaused(on: host) != on else { throw NativeFailure("verification_failed", "The site's blocking was not changed") }
         case "links.set_default_space":
             let raw = string(arguments["space"]) ?? ""
             let space = raw.isEmpty ? nil : try routeSpace(raw, browser: browser)
@@ -1253,7 +1271,7 @@ final class NativeControl {
         let arguments: [String: NativeValue]
         if receipt.action == "tabs.move", let move = moves[id] { arguments = ["tabs": .array(move.tabs.map { .string($0.now.id.uuidString) })] }
         // A site's own setting: its host is the resource's tail.
-        else if ["site.set_engine", "site.set_dark"].contains(receipt.action), let colon = receipt.resource.firstIndex(of: ":") {
+        else if ["site.set_engine", "site.set_dark", "site.set_shield"].contains(receipt.action), let colon = receipt.resource.firstIndex(of: ":") {
             arguments = ["site": .string(String(receipt.resource[receipt.resource.index(after: colon)...]))]
         } else { arguments = [:] }
         let current = try snapshot(action: receipt.action, target: receipt.target, arguments: arguments, browser: browser).1
@@ -1364,6 +1382,8 @@ final class NativeControl {
             case "site.set_dark":
                 setDark(string(receipt.before) ?? "", host: String(receipt.resource.dropFirst("site-dark:".count)))
             case "site.keep_awake": AwakeSites.shared.restore(strings(receipt.before))
+            case "site.set_shield":
+                _ = browser.pauseShield(String(receipt.resource.dropFirst("site-shield:".count)), boolean(receipt.before) == false)
             case "links.set_route", "links.remove_route", "links.set_default_space":
                 guard case .object(let state) = receipt.before else { throw NativeFailure("failed", "The previous rules are unavailable") }
                 let rules = try objects(state["rules"]).map { rule -> LinkRoute in
@@ -1464,6 +1484,33 @@ final class NativeControl {
     private func engineHost(_ value: NativeValue?) throws -> String {
         guard let host = string(value).flatMap(EngineSiteEditing.host(from:)) else { throw NativeFailure("invalid_arguments", "Give a site such as www.youtube.com") }
         return host
+    }
+
+    /// One site's own settings, each as the action that changes it reads
+    /// them, so an agent finds the state and the way to change it together.
+    private func siteSettings(_ raw: String, browser: Browser) throws -> [String: Any] {
+        let host = try darkHost(.string(raw))
+        let exact = URL(string: raw.contains("://") ? raw : "https://" + raw)?.host()?.lowercased() ?? host
+        let url = URL(string: "https://" + exact)
+        let shield = Shield.shared, kept = !shield.isPaused(on: host)
+        var out: [String: Any] = ["site": host]
+        out["blocking"] = ["on": browser.prefs.shielded && !shield.isOff(on: host), "onHere": kept, "everywhere": browser.prefs.shielded,
+                           "localNetwork": !Shield.blocksLocalPages && LocalNetwork.isHome(host),
+                           "action": "site.set_shield", "resourceVersion": changes.version("site-shield:" + host, .bool(kept)),
+                           "note": "everywhere is the person's own switch (Settings › Privacy); only this site's can change. A change takes effect from each page's next load"] as [String: Any]
+        let dark = DarkPages.choice(host)
+        out["dark"] = ["value": dark == "off" ? "light" : dark == "yes" ? "dark" : "auto", "action": "site.set_dark",
+                       "resourceVersion": changes.version("site-dark:" + host, .string(dark ?? ""))]
+        out["keptAwake"] = ["value": AwakeSites.shared.keeps(url), "action": "site.keep_awake"]
+        if EngineRules.available {
+            out["engine"] = ["value": SiteEngineSettings.shared.choice(for: url).rawValue, "own": Store.settings.string(forKey: EngineRules.ownPrefix + exact) ?? "",
+                             "host": exact, "action": "site.set_engine"]
+        }
+        out["zoom"] = ["saved": Store.settings.object(forKey: "zoom." + exact) as? Double ?? NSNull(), "default": PageAppearance.defaultZoom(),
+                       "host": exact, "action": "site.set_zoom (on a tab of the site)"] as [String: Any]
+        let route = LinkRoutes.shared.route(site: host) ?? LinkRoutes.shared.route(site: exact)
+        out["linkRoute"] = route.map { ["site": $0.site, "space": Self.routeToken($0.space), "action": "links.set_route"] as [String: Any] } ?? NSNull()
+        return out
     }
 
     /// The host as dark pages keys it: lowercased, without www.
