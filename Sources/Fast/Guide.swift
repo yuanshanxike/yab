@@ -374,7 +374,12 @@ enum Guide {
     - `show(tab)` when the user asked you to open or show them a page: the tab comes out of your
       folder and in front of them, as theirs. Not for pages you only read.
     - `text(tab)` for reading articles; `screenshot(tab)` when the tree isn't enough; `eval(tab, js)`
-      last of all.
+      last of all. `eval(tab, js, world: "page")` runs it as the page's own code, to read its globals
+      or framework state: the user says yes first, once a task and site; send, pay or delete with
+      `click` still.
+    - `requests(tab, only?, filter?)` → what the page loaded, failed or was slow to, and what Yab's ad
+      and tracker lists stopped, with the rule, to see why a page or a sign-in check breaks;
+      `watch: true` logs its fetches and XHRs from then on.
     - `click(tab, x, y)` at a point of the latest screenshot, for a canvas or a map the tree can't name.
       `drag(tab, x, y, toX, toY)` for a pixel-only handle; verify with a fresh screenshot.
     - `handoff(tab, reason, detail?)` when the page needs the person, the snapshot says `needs:` when
