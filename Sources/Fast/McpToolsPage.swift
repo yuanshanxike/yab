@@ -25,6 +25,20 @@ extension Mcp {
                 "Read the currently selected element's matched and computed styles from Developer Tools. Does not edit styles or run page code.",
                 ["tab": tab],
                 required: ["tab"], call: devtoolsCall),
+        McpTool("requests", .read("Read a Tab's Requests"),
+                "Read what a non-private tab's current page loaded, without opening Developer Tools: each load's type, timing, status, size and protocol (from the page's Resource Timing), what Yab's ad and tracker lists or its local network guard stopped, with the rule that stopped it where it can be named, the page's own load failure, and, with watch, the fetches and XHRs that failed. Use it to see why a page or a sign-in check breaks: a blocked script, a 403, a request that hangs. filter keeps addresses containing it; only narrows to blocked, failed or slow (slowMs, default 1000) loads. Secret-looking query values are redacted; headers, cookies and bodies are never read. native_context with site, and native_apply site.set_shield, read and change the site's blocking.",
+                ["tab": tab, "filter": ["type": "string"], "only": ["type": "string", "enum": ["all", "blocked", "failed", "slow"]],
+                 "slowMs": ["type": "integer", "minimum": 0, "maximum": 600000],
+                 "watch": ["type": "boolean", "description": "Start logging this tab's fetches and XHRs with their status and failures, from now on (reload to catch the first ones)"],
+                 "limit": ["type": "integer", "minimum": 1, "maximum": 200]],
+                required: ["tab"]) { name, input, id in
+            var request = input
+            request["do"] = "agent-requests"
+            request["id"] = id ?? ""
+            request.removeValue(forKey: "tab")
+            let got = ask(request)
+            return text((try? JSONSerialization.data(withJSONObject: got, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", error: got["error"] != nil)
+        },
         McpTool("native_context", .read("Read Yab's Settings"),
                 "Read Yab's own current settings, spaces, tabs, folders, live folders, mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. site reads one site's own settings: whether ads and trackers are blocked there, dark pages, engine, kept awake, zoom and its links' space, each with the action that changes it. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
                 ["query": ["type": "string"], "site": ["type": "string", "description": "A host or address such as github.com: that site's own settings"], "section": ["type": "string", "enum": ["summary", "settings", "catalog"]],

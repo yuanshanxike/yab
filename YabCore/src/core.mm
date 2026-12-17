@@ -18,6 +18,7 @@
 #include <cerrno>
 #include "original_pdf_budget.h"
 #include "original_pdf_presence_owner.h"
+#include <chrono>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -2286,6 +2287,13 @@ static void Request(NSDictionary* request) {
     profiles[Key(profile)] = {context, privateMode, false, {id}}; return;
   }
   if ([method isEqual:@"shield.configure"]) { ShieldConfigure(p); Reply(id); return; }
+  if ([method isEqual:@"shield.explain"]) {  // Loads WebKit's lists stopped: which rule did.
+    NSArray* loads = [p[@"loads"] isKindOfClass:NSArray.class] ? p[@"loads"] : @[];
+    NSMutableArray* rules = [NSMutableArray array];
+    for (id load in [loads subarrayWithRange:NSMakeRange(0, MIN(loads.count, (NSUInteger)200))])
+      [rules addObject:[load isKindOfClass:NSDictionary.class] ? ShieldExplain(Key(S(load, @"url")), Key(S(load, @"page"))) : @{@"rule": @""}];
+    Reply(id, @{@"rules": rules}); return;
+  }
   if ([method isEqual:@"power.energySaver"]) { EnergySaverRequest(p, id); return; }  // The browser's, no tab.
   if ([method isEqual:@"profile.close"]) {
     auto profile = profiles.find(Key(S(p, @"profile")));
