@@ -150,6 +150,22 @@ class Engine {
     return true;
   }
 
+  // The rule that stops this load, written back as a filter list writes it
+  // (||ads.example^$script,third-party), or empty when none stops it: why a
+  // load was refused, for an agent or a person asking. Rules from every list
+  // are merged and lowercased, so it names the rule, not the list or its
+  // letter case. Off the request path; Blocks answers there.
+  std::string Explain(const Request& request) const {
+    if (request.url.empty() || request.url.size() > 8192) return {};
+    Lowered lower(request.url);
+    Address address(lower.view());
+    Look look{request, lower.view(), address};
+    if (const Rule* rule = Match(important_, look)) return Written(*rule, true);
+    const Rule* rule = Match(blocks_, look);
+    if (!rule || Match(exceptions_, look)) return {};
+    return Written(*rule, false);
+  }
+
   // The rules for every site, nothing when this address turns them off: a
   // stylesheet of what takes a selector, and the plain classes and ids apart,
   // for the page to look for among its own (uBlock Origin's low-generic
@@ -437,14 +453,16 @@ class Engine {
     return true;
   }
   bool Applies(const Rule& rule, const Look& look) const { return Conditions(rule, look) && Pattern(rule, look); }
-  bool Find(const Table& table, const Look& look) const {
-    if (table.rules.empty()) return false;
-    for (uint32_t id : table.any) if (Applies(table.rules[id], look)) return true;
+  bool Find(const Table& table, const Look& look) const { return Match(table, look) != nullptr; }
+  // The first rule of the table that takes this load.
+  const Rule* Match(const Table& table, const Look& look) const {
+    if (table.rules.empty()) return nullptr;
+    for (uint32_t id : table.any) if (Applies(table.rules[id], look)) return &table.rules[id];
     if (!table.by_domain.empty()) {
       for (std::string_view at = look.request.page_host; !at.empty();) {
         auto found = table.by_domain.find(std::string(at));
         if (found != table.by_domain.end())
-          for (uint32_t id : found->second) if (Applies(table.rules[id], look)) return true;
+          for (uint32_t id : found->second) if (Applies(table.rules[id], look)) return &table.rules[id];
         size_t dot = at.find('.');
         if (dot == at.npos) break;
         at = at.substr(dot + 1);
@@ -465,9 +483,43 @@ class Engine {
       if (again) continue;
       if (tried < 32) seen[tried++] = bucket;
       for (uint32_t k = table.starts[bucket]; k < table.starts[bucket + 1]; k++)
-        if (Applies(table.rules[table.ids[k]], look)) return true;
+        if (Applies(table.rules[table.ids[k]], look)) return &table.rules[table.ids[k]];
     }
-    return false;
+    return nullptr;
+  }
+
+  // A rule as a list would write it: anchors, the pattern with its special
+  // bytes as ^, then its options.
+  std::string Written(const Rule& rule, bool important) const {
+    std::string out = rule.flags & kHost ? "||" : rule.flags & kStart ? "|" : "";
+    for (char c : std::string_view(text_.data() + rule.pattern, rule.length))
+      out.push_back(c == kPathOrPort || c == kSeparatorOrEnd || c == kOptionalSeparator ? kSeparator : c);
+    if (rule.flags & kEnd) out.push_back('|');
+    std::vector<std::string> options;
+    static const std::pair<uint16_t, const char*> kinds[] = {
+      {kScript, "script"}, {kImage, "image"}, {kStyle, "stylesheet"}, {kFont, "font"}, {kMedia, "media"},
+      {kFetch, "xmlhttprequest"}, {kSocket, "websocket"}, {kPing, "ping"}, {kOther, "other"},
+      {kDocument, "document"}, {kPopup, "popup"}};
+    for (const auto& [kind, name] : kinds) if (rule.kinds & kind) options.push_back(name);
+    if (rule.flags & kFirstParty) options.push_back("first-party");
+    if (rule.flags & kThirdParty) options.push_back("third-party");
+    if (rule.flags & kTopFrame) options.push_back("top-frame");
+    if (rule.flags & kChildFrame) options.push_back("subdocument");
+    if (rule.flags & kCase) options.push_back("match-case");
+    if (rule.domains) {
+      std::string domains = "domain=";
+      bool first = true;
+      for (const auto& name : domains_[rule.domains]) {
+        if (!first) domains.push_back('|');
+        first = false;
+        if (rule.unless) domains.push_back('~');
+        domains.append(name);
+      }
+      options.push_back(domains);
+    }
+    if (important) options.push_back("important");
+    for (size_t i = 0; i < options.size(); i++) { out.push_back(i ? ',' : '$'); out.append(options[i]); }
+    return out;
   }
 
   std::string text_;

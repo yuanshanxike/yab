@@ -8,6 +8,7 @@ extension Bench {
     static let pageVerbs: [String: AgentHandler] = [
         "agent-chromium-input-probe": { $0.handleChromiumAgentProbe($1) },
         "agent-devtools": { $0.handleAgentDevtools($1) },
+        "agent-requests": { $0.handleAgentRequests($1) },
         "snapshot": { $0.handleSnapshot($1) },
         "settle": { $0.handleSettle($1) },
         "agent-dialog": { $0.handleAgentDialog($1) },

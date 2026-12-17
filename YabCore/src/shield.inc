@@ -14,10 +14,19 @@ static std::shared_ptr<const ShieldConfig> shieldConfig;
 
 static std::shared_ptr<const ShieldConfig> ShieldNow() { return std::atomic_load(&shieldConfig); }
 
+// A load the lists stopped, kept to say which rule stopped it when asked
+// (shield.status' recent): the last 200 of the document.
+struct ShieldStopped {
+  std::string url, page;
+  uint16_t kind = 0;
+  bool top = false;
+  double at = 0;  // ms since 1970
+};
 struct ShieldCount {
   int blocked = 0, spared = 0;
   bool topStopped = false;
   std::vector<std::string> samples;
+  std::deque<ShieldStopped> recent;
 };
 static std::mutex shieldCountMutex;
 static std::map<int, ShieldCount> shieldCounts;
@@ -113,7 +122,13 @@ static bool ShieldStops(CefRefPtr<CefBrowser> browser, CefRefPtr<CefRequest> req
   if ((stops || spared) && browser) {
     std::lock_guard<std::mutex> lock(shieldCountMutex);
     auto& count = shieldCounts[browser->GetIdentifier()];
-    if (stops) { count.blocked++; count.topStopped = count.topStopped || top; if (count.samples.size() < 64) count.samples.push_back(url.substr(0, 256)); }
+    if (stops) {
+      count.blocked++; count.topStopped = count.topStopped || top;
+      if (count.samples.size() < 64) count.samples.push_back(url.substr(0, 256));
+      double at = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
+      count.recent.push_back({url.substr(0, 2048), std::string(pageHost), kind, top, at});
+      if (count.recent.size() > 200) count.recent.pop_front();
+    }
     else count.spared++;
   }
   return stops;
@@ -336,6 +351,21 @@ static void ShieldConfigure(NSDictionary* params) {
     });
   });
 }
+// The rule that stops a load a WebKit page had stopped: its lists say only
+// that one did, not which or for what kind of load, so each kind is tried and
+// the first rule that takes it is the answer, the kind with it.
+static NSDictionary* ShieldExplain(const std::string& url, const std::string& page) {
+  auto config = ShieldNow();
+  if (!config || !config->engine || url.empty() || page.empty()) return @{@"rule": @""};
+  static const std::pair<uint16_t, const char*> kinds[] = {
+    {shield::kScript, "script"}, {shield::kImage, "image"}, {shield::kFetch, "fetch"}, {shield::kStyle, "style"},
+    {shield::kFont, "font"}, {shield::kMedia, "media"}, {shield::kPing, "ping"}, {shield::kDocument, "frame"}, {shield::kOther, "other"}};
+  for (const auto& [kind, name] : kinds) {
+    std::string rule = config->engine->Explain({url, page, kind, false});
+    if (!rule.empty()) return @{@"rule": Str(rule) ?: @"", @"kind": @(name)};
+  }
+  return @{@"rule": @""};
+}
 static NSDictionary* ShieldStatus(Tab* tab) {
   auto config = ShieldNow();
   NSMutableDictionary* out = [@{@"enabled": @(config && config->enabled), @"rules": @(config && config->engine ? config->engine->rules() : 0),
@@ -350,6 +380,14 @@ static NSDictionary* ShieldStatus(Tab* tab) {
     out[@"blocked"] = @(found == shieldCounts.end() ? 0 : found->second.blocked);
     out[@"spared"] = @(found == shieldCounts.end() ? 0 : found->second.spared);
     out[@"samples"] = samples;
+    // Each recent stop with the rule that stops it now: lists that changed
+    // since may name another, or none.
+    NSMutableArray* recent = [NSMutableArray array];
+    if (found != shieldCounts.end()) for (const auto& stop : found->second.recent) {
+      std::string rule = config && config->engine ? config->engine->Explain({stop.url, stop.page, stop.kind, stop.top}) : std::string();
+      [recent addObject:@{@"url": Str(stop.url) ?: @"", @"kind": @(stop.kind), @"top": @(stop.top), @"at": @(stop.at), @"rule": Str(rule) ?: @""}];
+    }
+    out[@"recent"] = recent;
     out[@"generic"] = @(tab->scripts.shieldHasGeneric);
     out[@"ownBytes"] = @(tab->scripts.shieldHasOwn.length);
   }

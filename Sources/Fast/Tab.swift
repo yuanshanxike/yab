@@ -1558,6 +1558,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     private let iconRelay = IconRelay()
     private let watchRelay = WatchRelay()
     private let jsonRelay = JSONRelay()
+    /// Loads WebKit's lists stopped on this document (BlockedLoads).
+    @ObservationIgnored var blockedLoads = BlockedLoads()
+    /// When this document was committed: what the requests tool counts from.
+    @ObservationIgnored var documentAt = Date()
     /// Heard although it isn't local, while the card is out over it.
     @ObservationIgnored var devListening = false
     /// WebKit's Device Settings overridden on this page while its inspector
@@ -3241,6 +3245,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         fieldIdentity = nil
         waitingCode = nil
         devLog.reset()
+        blockedLoads.reset()
+        documentAt = Date()
         // The new document says itself whether it is JSON, once read.
         json = nil
         // Dark pages: a document with no dark scripts never asks.
