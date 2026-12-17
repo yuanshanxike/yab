@@ -1176,8 +1176,74 @@
   // page, and only what yab is sure of (FormFill: your own boxes, on a
   // form about you). Drawn in the dots' layer; the page's own hint words
   // are made clear while it shows, by an attribute and one rule, and
-  // come back as it goes.
-  var hinted = new WeakMap(), ghostEl = null, ghostView = null, hintsOff = false, ghostCss = null, ghostTick = null;
+  // come back as it goes. The rule goes in the box's own root (a box in
+  // a web component's shadow is out of the document's reach) and is
+  // made to outweigh a page's own !important placeholder color; a page
+  // that draws its hint as words laid over the box gets those words
+  // made clear too, for as long as they sit in it.
+  var hinted = new WeakMap(), ghostEl = null, ghostView = null, hintsOff = false, ghostTick = null;
+  var ghostCss = new WeakMap(), ghostCovers = [], accentHex = '#007AFF';
+  // The two :not(#…) lend the rule two ids' weight against the page's.
+  var GHOST_RULES =
+    '[data-yab-ghost]:not(#yab-ghost-a):not(#yab-ghost-b)::placeholder { color: transparent !important;' +
+    ' -webkit-text-fill-color: transparent !important; opacity: 0 !important; text-shadow: none !important; }' +
+    '[data-yab-ghost-cover]:not(#yab-ghost-a):not(#yab-ghost-b) { opacity: 0 !important; }';
+  // The Mac's accent as yab read it: -apple-system-control-accent means
+  // nothing to Chromium, and the words went black on a dark page.
+  function accentSet(accent) {
+    if (typeof accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(accent)) accentHex = accent;
+  }
+  function ghostStyle(el) {
+    var root = el.getRootNode ? el.getRootNode() : document;
+    if (root !== document && !(root instanceof ShadowRoot)) return;
+    var css = ghostCss.get(root);
+    if (css && css.isConnected) return;
+    css = document.createElement('style');
+    css.textContent = GHOST_RULES;
+    if (root === document) (document.head || document.documentElement).appendChild(css);
+    else root.appendChild(css);
+    ghostCss.set(root, css);
+  }
+  function ownWords(n) {
+    for (var c = n.firstChild; c; c = c.nextSibling) if (c.nodeType === 3 && /\S/.test(c.nodeValue)) return true;
+    return false;
+  }
+  // Words the page lays over the box itself, a span for a placeholder or
+  // a label that floats up later: made clear while their middle is in
+  // the box, and given back once they move out of it (looked at again
+  // with the ghost's place).
+  function ghostCover() {
+    if (!ghostEl) return;
+    var r = ghostEl.getBoundingClientRect();
+    function inside(n) {
+      var b = n.getBoundingClientRect();
+      if (b.width <= 0 || b.height <= 0 || b.width > r.width + 2 || b.height > r.height + 2) return false;
+      var x = b.left + b.width / 2, y = b.top + b.height / 2;
+      return x > r.left && x < r.right && y > r.top && y < r.bottom;
+    }
+    ghostCovers = ghostCovers.filter(function (n) {
+      if (n.isConnected && inside(n)) return true;
+      n.removeAttribute('data-yab-ghost-cover');
+      return false;
+    });
+    var scope = ghostEl.parentElement;
+    for (var up = 0; up < 2 && scope && scope.parentElement && scope !== document.body; up++) scope = scope.parentElement;
+    if (!scope || scope === document.documentElement) return;
+    var all = scope.getElementsByTagName('*');
+    for (var i = 0; i < all.length && i < 300; i++) {
+      var n = all[i];
+      if (n === ghostEl || n.contains(ghostEl) || n.hasAttribute('data-yab-ghost-cover')) continue;
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A|OPTION|SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName)) continue;
+      if (!ownWords(n) || n.closest('button, a[href], [role="button"], [contenteditable]')) continue;
+      if (!inside(n)) continue;
+      n.setAttribute('data-yab-ghost-cover', '');
+      ghostCovers.push(n);
+    }
+  }
+  function ghostUncover() {
+    ghostCovers.forEach(function (n) { n.removeAttribute('data-yab-ghost-cover'); });
+    ghostCovers = [];
+  }
   function tabKey() {
     var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
     var attrs = { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -1198,6 +1264,7 @@
   function ghostHide() {
     if (ghostTick) { clearInterval(ghostTick); ghostTick = null; }
     if (ghostView) { ghostView.remove(); ghostView = null; }
+    ghostUncover();
     if (ghostEl) {
       ghostEl.removeAttribute('data-yab-ghost');
       ghostEl = null;
@@ -1210,19 +1277,16 @@
     if (!hint || !ghostable(el) || clean(el.value) || el.disabled || el.readOnly) { ghostHide(); return; }
     if (ghostEl === el && ghostView) { ghostPlace(); return; }
     ghostHide();
-    if (!ghostCss) {
-      ghostCss = document.createElement('style');
-      ghostCss.textContent = '[data-yab-ghost]::placeholder { color: transparent !important; }';
-      (document.head || document.documentElement).appendChild(ghostCss);
-    }
+    ghostStyle(el);
     ghostEl = el;
     el.setAttribute('data-yab-ghost', '');
+    ghostCover();
     var root = markLayer();
     ghostView = document.createElement('div');
     var words = document.createElement('span'), key = document.createElement('span');
     var cs = getComputedStyle(el), area = el.tagName === 'TEXTAREA';
     ghostView.style.cssText = 'position: absolute; pointer-events: none; box-sizing: border-box; display: flex; gap: 6px;' +
-      ' color: -apple-system-control-accent; align-items: ' + (area ? 'flex-start' : 'center') + ';';
+      ' color: ' + accentHex + '; align-items: ' + (area ? 'flex-start' : 'center') + ';';
     words.style.cssText = 'flex: 1; min-width: 0; opacity: 0.6; overflow: hidden;' +
       (area ? ' white-space: pre-wrap; overflow-wrap: anywhere;' : ' white-space: nowrap; text-overflow: ellipsis;');
     ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'textAlign'].forEach(function (k) { words.style[k] = cs[k]; });
@@ -1253,6 +1317,7 @@
     ghostView.style.top = (top + window.scrollY) + 'px';
     ghostView.style.width = Math.max(0, right - left) + 'px';
     ghostView.style.height = Math.max(0, bottom - top) + 'px';
+    ghostCover();
   }
   function ghostTake(el) {
     var hint = hinted.get(el);
@@ -1611,7 +1676,8 @@
     },
     // What each box would take, shown in the box the caret is in:
     // [{i, label, value, dot}], found as fill finds them.
-    hints: function (steps) {
+    hints: function (steps, accent) {
+      accentSet(accent);
       if (hintsOff) return 0;
       var list = window.__yabForm.describe(), n = 0;
       hinted = new WeakMap();
@@ -1626,7 +1692,8 @@
       return n;
     },
     // One box's, when its draft is written after the rest.
-    hintOne: function (i, label, v, dot) {
+    hintOne: function (i, label, v, dot, accent) {
+      accentSet(accent);
       if (hintsOff) return false;
       var list = window.__yabForm.describe();
       var d = list[i] && list[i].label === label ? list[i] : list.filter(function (x) { return x.label === label; })[0];
@@ -1645,6 +1712,7 @@
     // its boxes, when there is one. Each box's own events fire, as
     // typing would. What was there before is kept for undo.
     fill: function (steps, address, marked, accent) {
+      accentSet(accent);
       ghostHide();
       hinted = new WeakMap();
       var list = window.__yabForm.describe(), n = 0;
