@@ -129,13 +129,21 @@ extension Bench {
                 }
             }
 
+            // What the page said in its console meanwhile: errors and
+            // warnings, a row for each kind, counted.
+            if tab.devListening || tab.isLocal {
+                out["console"] = tab.devLog.entries.filter { matches($0.text) || matches($0.source) }.suffix(min(limit, 50)).map { row -> [String: Any] in
+                    ["level": row.level.rawValue, "text": AgentRequests.words(String(row.text.prefix(1000))), "url": AgentRequests.safe(row.source), "count": row.count]
+                }
+            }
+
             var notes: [String] = []
             if !named, blocked.contains(where: { $0["by"] as? String == "shield" }) {
                 notes.append("WebKit says only that its ad and tracker lists stopped a load, not which rule: rules are named while Yab's Chromium helper is running.")
             }
             notes.append("at and start are ms after the document began. status 0 means not told: a cross-origin load without Timing-Allow-Origin, one served from a cache, or a failed one.")
             notes.append("Loads the lists stopped never reach the page, so they are in blocked, not requests.")
-            if !(tab.devListening || tab.isLocal) { notes.append("watch: true starts a log of fetches and XHRs with their status and failures, from then on; reload to see the page's first ones.") }
+            if !(tab.devListening || tab.isLocal) { notes.append("watch: true starts a log of fetches and XHRs with their status and failures, and of console errors and warnings, from then on; reload to see the page's first ones.") }
             if timing == nil, tab.failure == nil { notes.append("The page's own timing could not be read.") }
             out["notes"] = notes
             answer(out)
@@ -160,6 +168,13 @@ enum AgentRequests {
         let names: [(Int, String)] = [(1, "script"), (2, "image"), (4, "style"), (8, "font"), (16, "media"), (32, "fetch"),
                                       (64, "socket"), (128, "ping"), (256, "other"), (512, "document"), (1024, "popup")]
         return names.filter { bits & $0.0 != 0 }.map(\.1).joined(separator: ",")
+    }
+
+    /// A console line with bearer tokens and secret-named values redacted,
+    /// as devtools_console has it.
+    static func words(_ text: String) -> String {
+        DevCopy.clean(text).replacingOccurrences(of: "(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+", with: "$1[redacted]", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)((?:access_token|refresh_token|api_key|authorization|password|secret|session_token)[=:]\\s*)[^\\s&,;]+", with: "$1[redacted]", options: .regularExpression)
     }
 
     /// An address with nothing secret in it: no user or password, no

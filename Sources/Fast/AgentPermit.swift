@@ -1080,7 +1080,10 @@ extension AgentPage {
     /// than one expression is an async function's body, its `return` what
     /// comes back. Anything else runs as a script, as it always has, its
     /// last value what comes back.
-    static func eval(_ web: any PageHandle, _ js: String, patience: Double = 20, _ done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
+    /// `world` .page runs it as the page's own code (eval's world "page"),
+    /// which the press guard doesn't reach: asked of the person first.
+    static func eval(_ web: any PageHandle, _ js: String, patience: Double = 20, in world: PageWorld = .agentEval,
+                     _ done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
         let checked: @MainActor (Result<Any?, Error>) -> Void = { result in
             Task { @MainActor in
                 guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
@@ -1090,10 +1093,10 @@ extension AgentPage {
         let execute = {
             let guardBody = AgentSecrets.guardBody
             guard let body = awaited(js, patience: patience) else {
-                web.run(guardBody + js, in: .agentEval) { result in MainActor.assumeIsolated { checked(result) } }
+                web.run(guardBody + js, in: world) { result in MainActor.assumeIsolated { checked(result) } }
                 return
             }
-            web.call(guardBody + body, arguments: [:], in: .agentEval) { result in MainActor.assumeIsolated { checked(result) } }
+            web.call(guardBody + body, arguments: [:], in: world) { result in MainActor.assumeIsolated { checked(result) } }
         }
         Task { @MainActor in
             guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
