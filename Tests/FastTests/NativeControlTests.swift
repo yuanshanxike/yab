@@ -260,6 +260,39 @@ struct NativeControlTests {
         }
     }
 
+    @MainActor @Test func siteShieldOnFreelyOffWithTheUsersYesAndUndo() throws {
+        let held = Shield.shared.paused
+        defer { for host in Shield.shared.paused.union(held) { Shield.shared.pause(host, held.contains(host)) } }
+        try fixture { control, browser, session in
+            Shield.shared.pause("shield-test.example", true)
+            @MainActor func apply(_ action: String, _ arguments: [String: Any], _ id: String) -> [String: Any] {
+                call(control, "apply", browser, session, ["action": action, "target": ["kind": "application", "id": "app"],
+                                                          "arguments": arguments, "requestId": id])
+            }
+            let read = call(control, "context", browser, session, ["site": "https://www.Shield-Test.example/page"])
+            let site = try #require(read["site"] as? [String: Any])
+            #expect(site["site"] as? String == "shield-test.example")
+            #expect((site["blocking"] as? [String: Any])?["onHere"] as? Bool == false)
+            #expect(((read["sites"] as? [String: Any])?["blockingOff"] as? [String])?.contains("shield-test.example") == true)
+
+            // Back on asks nothing, and undoes.
+            let on = apply("site.set_shield", ["site": "www.shield-test.example", "value": true], "on")
+            #expect(on["status"] as? String == "verified")
+            #expect(!Shield.shared.isPaused(on: "shield-test.example"))
+            #expect(call(control, "undo", browser, session, ["changeId": on["operationId"]!])["undone"] as? Bool == true)
+            #expect(Shield.shared.isPaused(on: "shield-test.example"))
+
+            // Off waits for the user's yes.
+            Shield.shared.pause("shield-test.example", false)
+            let off = apply("site.set_shield", ["site": "shield-test.example", "value": false], "off")
+            #expect(off["status"] as? String == "needs_user")
+            #expect(!Shield.shared.isPaused(on: "shield-test.example"))
+            control.decide(try #require(off["operationId"] as? String), session: session.id, yes: true)
+            #expect(Shield.shared.isPaused(on: "shield-test.example"))
+            if let anchor = browser.active { anchor.permit = nil; Agents.shared.handBack(anchor) }
+        }
+    }
+
     @MainActor @Test func linkRoutesSetRemoveDefaultAndUndo() throws {
         let spaces = Store.file("spaces.json"), data = try? Data(contentsOf: spaces)
         let held = (LinkRoutes.shared.routes, LinkRoutes.shared.defaultSpace)
