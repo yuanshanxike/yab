@@ -8,6 +8,7 @@ extension Bench {
     static let pageVerbs: [String: AgentHandler] = [
         "agent-chromium-input-probe": { $0.handleChromiumAgentProbe($1) },
         "agent-devtools": { $0.handleAgentDevtools($1) },
+        "agent-requests": { $0.handleAgentRequests($1) },
         "snapshot": { $0.handleSnapshot($1) },
         "settle": { $0.handleSettle($1) },
         "agent-dialog": { $0.handleAgentDialog($1) },
@@ -1029,6 +1030,8 @@ extension Bench {
         guard tab.bench else { answer(["error": "not an agent tab, read it with snapshot, act only in tabs you opened"]); return }
         guard let js = request["js"] as? String else { answer(["error": "eval needs js"]); return }
         guard own() != nil else { return }
+        // As the page's own code: asked of the person (AgentPageWorld).
+        if request["world"] as? String == "page" { evalInPage(tab, js, c); return }
         agents.touch(session, "eval · \(tab.address?.host ?? "")")
         let web = tab.page
         AgentPage.arm(web, on: browser.prefs.asking(session) != .bypass) { armed in

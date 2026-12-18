@@ -78,6 +78,23 @@ static void Fixed() {
     page.kind = kDocument | kPopup;
     Expect(e.Blocks(page), true, "a popup rule stops a popup");
   }
+  // Why a load was stopped, written back as a list writes the rule.
+  auto why = [&](const char* url, const char* page, int kind, const char* wanted) {
+    Request r{url, page, static_cast<uint16_t>(kind), false};
+    std::string got = e.Explain(r);
+    if (got != wanted) { failures++; fprintf(stderr, "FAIL explain %s: got \"%s\"\n", url, got.c_str()); }
+  };
+  why("https://ads.example.com/a.js", "site.com", kScript, "||ads.example.com^");
+  why("https://cdn.tracker.net/t.js", "site.com", kScript, "||tracker.net^$script,third-party");
+  why("https://a.com/widget.js", "only.com", kScript, "/widget.js$script,domain=only.com");
+  why("https://a.com/everywhere.js", "other.com", kScript, "/everywhere.js$script,domain=~spared.com");
+  why("https://a.com/never.png", "a.com", kImage, "/never.png$image,important");
+  why("https://exact.test/x/y", "a.com", kImage, "|https://exact.test/x");
+  why("https://a.com/movie.swf", "a.com", kOther, ".swf|");
+  why("https://a.com/CaseOnly/x", "a.com", kImage, "/CaseOnly/$match-case");
+  why("https://cdn.tracker.net/ok.js", "site.com", kScript, "");
+  why("https://ads.example.com/a.js", "friend.com", kScript, "");
+  why("https://quiet.example/", "a.com", kImage, "");
   Expect(e.generic_names() == ".ad-slot", true, "a plain class stands apart");
   Expect(e.generic().find("div[id^=\"ad-\"]{display:none!important}") != std::string::npos, true, "generic complex");
   Expect(e.Own("www.example.org").find(".banner") != std::string::npos, true, "own by parent domain");

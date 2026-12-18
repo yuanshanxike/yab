@@ -462,8 +462,12 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     func _webView(_ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject, forURL url: URL) {
         guard action.responds(to: NSSelectorFromString("blockedLoad")), action.value(forKey: "blockedLoad") as? Bool == true
         else { return }
-        if identifier.hasPrefix(LocalNetwork.prefix) { return localNetworkBlocked(url, in: webView) }
+        if identifier.hasPrefix(LocalNetwork.prefix) {
+            tab(for: webView)?.blockedLoads.add(url, by: "localNetwork")
+            return localNetworkBlocked(url, in: webView)
+        }
         guard identifier.hasPrefix("shield-") else { return }
+        tab(for: webView)?.blockedLoads.add(url, by: "shield")
         Shield.shared.blocked(url, on: webView.configuration.userContentController, quietly: identifier.hasPrefix("shield-quiet-"))
         // For the corner that offers the page its ads back (Unbreak).
         if let tab = tab(for: webView) { Unbreak.shared.blocked(tab, on: webView.url) }

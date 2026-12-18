@@ -970,7 +970,7 @@
           "readOnlyHint" : false,
           "title" : "Run JavaScript"
         },
-        "description" : "Run JavaScript in an agent tab (isolated from the page's own scripts, same DOM) and return its value: a promise's, awaited up to 20 s, when the script is one expression (an async IIFE) or uses await and ends in return. Prefer snapshot and click. A click, submit or Enter in it on a Send, Pay, Delete or like button waits for the user's yes, as click does, and is made after the script. Send, pay or delete through the page's own buttons, never around them with fetch or a URL.",
+        "description" : "Run JavaScript in an agent tab (isolated from the page's own scripts, same DOM) and return its value: a promise's, awaited up to 20 s, when the script is one expression (an async IIFE) or uses await and ends in return. Prefer snapshot and click. A click, submit or Enter in it on a Send, Pay, Delete or like button waits for the user's yes, as click does, and is made after the script. Send, pay or delete through the page's own buttons, never around them with fetch or a URL. world \"page\" runs it as the page's own code instead, to read the page's globals and its framework's state or call its functions; the user says yes first, once a task and site, and its presses aren't held, so still send, pay or delete only with click.",
         "inputSchema" : {
           "properties" : {
             "js" : {
@@ -978,6 +978,14 @@
             },
             "tab" : {
               "description" : "Tab id, as `open` or `tabs` gave it",
+              "type" : "string"
+            },
+            "world" : {
+              "description" : "agent (default): Yab's own world for agents; page: the page's own, asked of the user first",
+              "enum" : [
+                "agent",
+                "page"
+              ],
               "type" : "string"
             }
           },
@@ -2571,7 +2579,7 @@
           "readOnlyHint" : false,
           "title" : "Change Yab"
         },
-        "description" : "Perform a native Yab action explicitly requested by the user: settings (mail's and sync's too), which space a site's links open in, spaces, tabs and their folders, live folders, page fonts, a mail account's notifications and read statuses, or connecting Gmail. Read native_context and native_actions first. Give the exact target id\/kind and schema arguments, expectedVersion from context where available, and a unique requestId for this effect. Reuse the same requestId on retries, never for another payload. needs_user means a confirmation in Yab; running means OAuth is still pending. Follow native_operation until verified; never claim completion beforehand. This does not grant Mac access or permission to change the agent's own rules.",
+        "description" : "Perform a native Yab action explicitly requested by the user: settings (mail's and sync's too), which space a site's links open in, spaces, tabs and their folders, live folders, page fonts, a site's own settings (blocking ads and trackers there, dark pages, engine, sleep), a mail account's notifications and read statuses, or connecting Gmail. Read native_context and native_actions first. Give the exact target id\/kind and schema arguments, expectedVersion from context where available, and a unique requestId for this effect. Reuse the same requestId on retries, never for another payload. needs_user means a confirmation in Yab; running means OAuth is still pending. Follow native_operation until verified; never claim completion beforehand. This does not grant Mac access or permission to change the agent's own rules.",
         "inputSchema" : {
           "properties" : {
             "action" : {
@@ -2633,7 +2641,7 @@
           "readOnlyHint" : true,
           "title" : "Read Yab's Settings"
         },
-        "description" : "Read Yab's own current settings, spaces, tabs, folders, live folders, mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
+        "description" : "Read Yab's own current settings, spaces, tabs, folders, live folders, mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. site reads one site's own settings: whether ads and trackers are blocked there, dark pages, engine, kept awake, zoom and its links' space, each with the action that changes it. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
         "inputSchema" : {
           "properties" : {
             "action" : {
@@ -2664,6 +2672,10 @@
                 "settings",
                 "catalog"
               ],
+              "type" : "string"
+            },
+            "site" : {
+              "description" : "A host or address such as github.com: that site's own settings",
               "type" : "string"
             },
             "target" : {
@@ -2975,6 +2987,58 @@
         },
         "name" : "remember",
         "title" : "Remember"
+      }
+    ],
+    "requests" : [
+      {
+        "annotations" : {
+          "destructiveHint" : false,
+          "idempotentHint" : true,
+          "openWorldHint" : false,
+          "readOnlyHint" : true,
+          "title" : "Read a Tab's Requests"
+        },
+        "description" : "Read what a non-private tab's current page loaded, without opening Developer Tools: each load's type, timing, status, size and protocol (from the page's Resource Timing), what Yab's ad and tracker lists or its local network guard stopped, with the rule that stopped it where it can be named, the page's own load failure, and, with watch, the fetches and XHRs that failed and the console's errors and warnings. Use it to see why a page or a sign-in check breaks: a blocked script, a 403, a request that hangs. filter keeps addresses containing it; only narrows to blocked, failed or slow (slowMs, default 1000) loads. Secret-looking query values are redacted; headers, cookies and bodies are never read. native_context with site, and native_apply site.set_shield, read and change the site's blocking.",
+        "inputSchema" : {
+          "properties" : {
+            "filter" : {
+              "type" : "string"
+            },
+            "limit" : {
+              "maximum" : 200,
+              "minimum" : 1,
+              "type" : "integer"
+            },
+            "only" : {
+              "enum" : [
+                "all",
+                "blocked",
+                "failed",
+                "slow"
+              ],
+              "type" : "string"
+            },
+            "slowMs" : {
+              "maximum" : 600000,
+              "minimum" : 0,
+              "type" : "integer"
+            },
+            "tab" : {
+              "description" : "Tab id, as `open` or `tabs` gave it",
+              "type" : "string"
+            },
+            "watch" : {
+              "description" : "Start logging this tab's fetches and XHRs with their status and failures, and its console errors and warnings, from now on (reload to catch the first ones)",
+              "type" : "boolean"
+            }
+          },
+          "required" : [
+            "tab"
+          ],
+          "type" : "object"
+        },
+        "name" : "requests",
+        "title" : "Read a Tab's Requests"
       }
     ],
     "results" : [
@@ -4212,6 +4276,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_operation#0",
@@ -4258,6 +4323,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_operation#0",
@@ -4302,6 +4368,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_operation#0",
@@ -4346,6 +4413,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_apply#0",
@@ -4449,6 +4517,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_apply#0",
@@ -4543,6 +4612,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_apply#0",
@@ -4623,6 +4693,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_apply#0",
@@ -4727,6 +4798,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_apply#0",
@@ -4822,6 +4894,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_apply#0",
@@ -4960,6 +5033,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_operation#0",
@@ -5017,6 +5091,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_operation#0",
@@ -5071,6 +5146,7 @@
       "devtools_network#0",
       "devtools_trace#0",
       "devtools_styles#0",
+      "requests#0",
       "native_context#0",
       "native_actions#0",
       "native_operation#0",
@@ -5236,6 +5312,7 @@
       "profile" : "This iPhone task can only read its own pages.",
       "purchases" : "This iPhone task can only read its own pages.",
       "remember" : "This iPhone task can only read its own pages.",
+      "requests" : "This iPhone task can only read its own pages.",
       "results" : "This iPhone task can only read its own pages.",
       "run" : "This iPhone task can only read its own pages.",
       "save_file" : "This iPhone task can only read its own pages.",
@@ -5339,6 +5416,7 @@
       "profile" : "This iPhone task can only read its own pages.",
       "purchases" : "This iPhone task can only read its own pages.",
       "remember" : "This iPhone task can only read its own pages.",
+      "requests" : "This iPhone task can only read its own pages.",
       "results" : "This iPhone task can only read its own pages.",
       "run" : "This iPhone task can only read its own pages.",
       "save_file" : "This iPhone task can only read its own pages.",

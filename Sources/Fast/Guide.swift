@@ -63,7 +63,8 @@ enum Guide {
     links.set_default_space (where links go when no rule matches) complete them. native_context's
     linkRoutes lists the rules. A site's own settings, by its host: site.set_dark keeps it light or
     dark, site.keep_awake never puts its tabs to sleep, site.set_engine opens it in Chromium or WebKit
-    (builds with Chromium); native_context's sites lists them.
+    (builds with Chromium), site.set_shield blocks ads and trackers there or stops (stopping asks the
+    user); native_context's sites lists them, and native_context with site reads one site's settings.
     Folders of tabs: native_context's folders and each tab's folderId name them. tabs.group makes one,
     tabs.move_to_folder puts tabs in one, tabs.move_out_of_folder takes tabs out of their folders to the
     top of the space (oneStep: only out of the one they are in), folder.ungroup removes a folder and
@@ -373,7 +374,12 @@ enum Guide {
     - `show(tab)` when the user asked you to open or show them a page: the tab comes out of your
       folder and in front of them, as theirs. Not for pages you only read.
     - `text(tab)` for reading articles; `screenshot(tab)` when the tree isn't enough; `eval(tab, js)`
-      last of all.
+      last of all. `eval(tab, js, world: "page")` runs it as the page's own code, to read its globals
+      or framework state: the user says yes first, once a task and site; send, pay or delete with
+      `click` still.
+    - `requests(tab, only?, filter?)` → what the page loaded, failed or was slow to, and what Yab's ad
+      and tracker lists stopped, with the rule, to see why a page or a sign-in check breaks;
+      `watch: true` logs its fetches and XHRs from then on.
     - `click(tab, x, y)` at a point of the latest screenshot, for a canvas or a map the tree can't name.
       `drag(tab, x, y, toX, toY)` for a pixel-only handle; verify with a fresh screenshot.
     - `handoff(tab, reason, detail?)` when the page needs the person, the snapshot says `needs:` when

@@ -49,6 +49,19 @@ enum ShieldChromium {
         }
         Task { _ = try? await core.request("shield.configure", params: params) }
     }
+
+    /// Which rule stopped each of these loads a WebKit page had stopped,
+    /// asked of the helper's matcher, which holds the same rules: nil when
+    /// no helper is running (this never starts one), else a rule, or "",
+    /// with the kind of load it was taken as, for each in turn.
+    static func explain(_ loads: [(url: String, page: String)]) async -> [[String: Any]]? {
+        guard !loads.isEmpty, let core = ChromiumProcess.shared.connectedClient else { return nil }
+        let params: [String: JSONValue] = ["loads": .array(loads.prefix(200).map { .object(["url": .string($0.url), "page": .string($0.page)]) })]
+        guard let value = try? await core.request("shield.explain", params: params),
+              let data = try? JSONEncoder().encode(value),
+              let out = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return out["rules"] as? [[String: Any]]
+    }
 }
 
 extension ChromiumPage {
