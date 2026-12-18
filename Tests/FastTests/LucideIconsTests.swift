@@ -98,7 +98,7 @@ struct LucideIconsTests {
         #expect(catalog.icons.first?.words == ["favorite", "rating"])
         #expect(catalog.icons.last?.words == [])
         #expect(catalog.byName["empty"] == 1)
-        #expect(LucideIcons.svg("<path/>").contains(#"stroke="#000""#))
+        #expect(LucideIcons.svg("<path/>").contains(##"stroke="#000""##))
         #expect(LucideIcons.svg("<path/>").contains(#"viewBox="0 0 24 24""#))
     }
 
