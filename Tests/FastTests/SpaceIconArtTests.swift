@@ -45,7 +45,10 @@ struct SpaceIconArtTests {
         let cached = try #require(SpaceIconArt.art("star.fill"))
         let menu = Spaces.picture(emoji: "star.fill", side: 20)
         #expect(menu.isTemplate)
-        #expect(menu.size == NSSize(width: 14, height: 14))
+        // As big as the emoji a menu draws at 0.86 of its side (MarkSize).
+        let side = min(20, MarkSize.side(for: "star.fill", emojiPoint: 20 * 0.86))
+        #expect(menu.size == NSSize(width: side, height: side))
+        #expect(side > 14)
         #expect(cached.size == NSSize(width: 24, height: 24))
         #expect(SpaceIconArt.art("not-a-space-symbol") == nil)
     }

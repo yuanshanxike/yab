@@ -220,7 +220,7 @@ enum EmojiParts {
     }()
 }
 
-/// The picker itself: Emoji and Icon, the search with Choose Image… and
+/// The picker itself: Emoji, Icon and Lucide, the search with Choose Image… and
 /// Restore Site Icon, the grid and, under the emoji, their parts.
 /// A space's well has it too (`space`): its offered emoji ahead of the
 /// parts, the Icon tab's symbols a space can wear (SpaceSymbols), and no
@@ -239,9 +239,10 @@ struct IconPicker: View {
     /// Emoji alone, with no Icon page: a project's face.
     var emojiOnly = false
 
-    private enum Kind: Hashable { case emoji, icon }
+    private enum Kind: Hashable { case emoji, icon, lucide }
 
-    /// One square of the grid: what it puts on, an emoji or "icon:<name>".
+    /// One square of the grid: what it puts on, an emoji, "icon:<name>" or
+    /// "lucide:<name>" (LucideIcons).
     private struct Item: Identifiable, Hashable {
         let id: String
         /// "suggested" for a space's offered one, which its part has again.
@@ -264,6 +265,8 @@ struct IconPicker: View {
 
     private static let across = 8
     private static let side: CGFloat = 32
+    /// The emoji's point size in a square; an icon is drawn as big.
+    static let emojiPoint: CGFloat = 20
 
     init(mark: String?, folder: Nest? = nil, space: [String]? = nil, pick: @escaping (String?) -> Void, close: @escaping () -> Void,
          cancel: (() -> Void)? = nil, setColor: ((FolderTint) -> Void)? = nil, chooseImage: (() -> Void)? = nil,
@@ -278,8 +281,9 @@ struct IconPicker: View {
         self.setColor = setColor
         self.chooseImage = chooseImage
         _chosenColor = State(initialValue: FolderTint(stored: folder?.color))
+        let lucide = LucideIcons.isMark(mark ?? "")
         let icon = space == nil ? (mark?.hasPrefix("icon:") == true || mark?.hasPrefix("space:") == true) : !Spaces.isEmoji(mark ?? "")
-        _kind = State(initialValue: icon && !emojiOnly ? .icon : .emoji)
+        _kind = State(initialValue: emojiOnly ? .emoji : lucide ? .lucide : icon ? .icon : .emoji)
     }
 
     /// A space's offered emoji, two rows of them.
@@ -395,6 +399,9 @@ struct IconPicker: View {
         switch (kind, needles.isEmpty) {
         case (.icon, _):
             return [Block(key: "icons", start: 0, items: icons(matching: words).map { Item(id: $0) })]
+        case (.lucide, _):
+            // Every one of Lucide's, A to Z, or what the words find, best first.
+            return [Block(key: "lucide", start: 0, items: LucideIcons.search(words).map { Item(id: LucideIcons.mark($0)) })]
         case (.emoji, true):
             let suggested = self.suggested
             var start = suggested.count
@@ -557,6 +564,7 @@ struct IconPicker: View {
         HStack(spacing: 8) {
             kindButton("Emoji", kind: .emoji)
             kindButton("Icon", kind: .icon)
+            kindButton("Lucide", kind: .lucide)
         }
         .padding(12)
         .accessibilityElement(children: .contain)
@@ -575,7 +583,7 @@ struct IconPicker: View {
                 .shadow(color: .black.opacity(kind == target ? 0.12 : 0), radius: 3, y: 1) // design: the selected picker tab lifts by one point
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(target == .icon ? "icon-picker-tab-icon" : "icon-picker-tab-emoji")
+        .accessibilityIdentifier(target == .lucide ? "icon-picker-tab-lucide" : target == .icon ? "icon-picker-tab-icon" : "icon-picker-tab-emoji")
         .accessibilityAddTraits(kind == target ? .isSelected : [])
     }
 
@@ -630,11 +638,12 @@ struct IconPicker: View {
                             .frame(width: 18, height: 18)
                             .foregroundStyle(Palette.ink)
                     } else if item.hasPrefix("space:") || SpaceSymbols.isSymbol(item) {
-                        // The same approved drawing for folders and spaces.
-                        SpaceMark(icon: item.hasPrefix("space:") ? String(item.dropFirst(6)) : item, size: 15)
+                        // The same approved drawing for folders and spaces,
+                        // and Lucide's: as big as the emoji beside them.
+                        SpaceMark(icon: item.hasPrefix("space:") ? String(item.dropFirst(6)) : item, size: IconPicker.emojiPoint - 1)
                             .foregroundStyle(Palette.ink)
                     } else {
-                        Text(item).font(.system(size: 20))
+                        Text(item).font(.system(size: IconPicker.emojiPoint))
                     }
                 }
                 .frame(width: IconPicker.side, height: IconPicker.side)
