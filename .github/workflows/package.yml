@@ -35,7 +35,7 @@ name: Package
 
 on:
   push:
-    branches: [main, claude/project-thread-6pfzkt]  # TEMP: test run
+    branches: [main]
   workflow_dispatch:
 
 permissions:
