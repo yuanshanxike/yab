@@ -1229,8 +1229,11 @@ final class PlanAccounts: ObservableObject {
     /// name, address or model, and a new key only when one is given. The
     /// format stays: it decides which agent runs it.
     func editEndpoint(_ id: String, _ endpoint: CustomEndpoint, key given: String?) async -> String? {
-        guard var account = account(id), account.endpoint != nil else { return nil }
+        guard var account = account(id), let was = account.endpoint else { return nil }
         let given = given?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        // The kept key goes only to the server it was saved for: a new
+        // scheme, host or port needs its own.
+        if given == nil, !CustomEndpoint.sameServer(was.url, endpoint.url) { return CustomEndpoint.newServerKey }
         guard let key = given ?? AgentKey.secret(id) else { return CustomEndpoint.refused(endpoint.name) }
         account.endpoint = endpoint
         let authority = consent ?? ProviderConsent.shared

@@ -41,9 +41,19 @@ struct CustomEndpointPage: View {
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Every field it needs: the key only when adding.
+    /// Editing, the address moved to another server: the kept key isn't
+    /// sent there, so a new one is needed.
+    private var movedServer: Bool {
+        guard let was = editing?.endpoint?.url else { return false }
+        guard let now = CustomEndpoint.tidy(url, format) else { return true }
+        return !CustomEndpoint.sameServer(was, now)
+    }
+
+    /// Every field it needs: the key when adding, or when the address moved
+    /// to another server.
     private var blank: Bool {
-        trimmed(name).isEmpty || trimmed(url).isEmpty || trimmed(model).isEmpty || (editing == nil && trimmed(key).isEmpty)
+        trimmed(name).isEmpty || trimmed(url).isEmpty || trimmed(model).isEmpty
+            || ((editing == nil || movedServer) && trimmed(key).isEmpty)
     }
 
     /// Detect API needs all it will send: only while adding, the key typed.
@@ -161,6 +171,7 @@ struct CustomEndpointPage: View {
 
     private var keyPrompt: String {
         guard let editing else { return "API key" }
+        if movedServer { return "API key for the new address" }
         return "Leave empty to keep " + (editing.tail ?? "the key")
     }
 

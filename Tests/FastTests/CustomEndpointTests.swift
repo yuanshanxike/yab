@@ -124,16 +124,46 @@ struct CustomEndpointTests {
         ])
     }
 
-    @Test func detectVerdicts() {
+    @Test func detectCountsOnlyARouteItsOwnReply() {
         let probes = CustomEndpoint.probes("http://localhost:4000", model: "magpie-large")
         let responses = probes[0], responsesV1 = probes[1], messages = probes[2], chat = probes[3]
-        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 200)]) == .speaks(.openai, "http://localhost:4000/v1"))
-        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 200)]) == .speaks(.anthropic, "http://localhost:4000"))
-        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 404), (chat, 200)]) == .chatOnly)
-        #expect(CustomEndpoint.verdict([(responses, 401)]) == .refused)
-        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 400), (chat, 200)]) == .chatOnly)
-        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 422), (messages, 404), (chat, 404)]) == .speaks(.openai, "http://localhost:4000/v1"))
-        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 404), (chat, 404)]) == .unknown)
-        #expect(CustomEndpoint.verdict([(responses, nil)]) == .unreachable)
+        typealias A = CustomEndpoint.Answer
+        let missing = A(code: 404), replied = A(code: 200, fits: true)
+        #expect(CustomEndpoint.verdict([(responses, missing), (responsesV1, replied)]) == .speaks(.openai, "http://localhost:4000/v1"))
+        #expect(CustomEndpoint.verdict([(responses, missing), (responsesV1, missing), (messages, replied)])
+                == .speaks(.anthropic, "http://localhost:4000"))
+        #expect(CustomEndpoint.verdict([(responses, missing), (responsesV1, missing), (messages, missing), (chat, replied)]) == .chatOnly)
+        // A proxy that says 200 to anything, in a body no API sends.
+        #expect(CustomEndpoint.verdict([(responses, A(code: 200)), (messages, A(code: 200))]) == .unknown)
+        // 400 or 422 everywhere is no proof of any API: pick it by hand.
+        let disliked = A(code: 400)
+        #expect(CustomEndpoint.verdict([(responses, disliked), (responsesV1, disliked), (messages, A(code: 422)), (chat, disliked)]) == .unknown)
+        // A key turned down on one route doesn't hide another that replied.
+        #expect(CustomEndpoint.verdict([(responses, A(code: 401)), (responsesV1, missing), (messages, replied)])
+                == .speaks(.anthropic, "http://localhost:4000"))
+        #expect(CustomEndpoint.verdict([(responses, A(code: 401)), (responsesV1, A(code: 403)), (messages, missing)]) == .refused)
+        #expect(CustomEndpoint.verdict([(responses, A(code: nil))]) == .unreachable)
+    }
+
+    @Test func aReplyFitsOnlyItsOwnAPI() {
+        func data(_ text: String) -> Data { Data(text.utf8) }
+        let message = data(#"{"id":"msg_1","type":"message","role":"assistant","content":[]}"#)
+        let response = data(#"{"id":"resp_1","object":"response","output":[]}"#)
+        let completion = data(#"{"id":"c_1","object":"chat.completion","choices":[]}"#)
+        let error = data(#"{"error":{"message":"not found","type":"invalid_request_error"}}"#)
+        #expect(CustomEndpoint.fits(.messages, message) && !CustomEndpoint.fits(.messages, response))
+        #expect(CustomEndpoint.fits(.responses, response) && !CustomEndpoint.fits(.responses, completion))
+        #expect(CustomEndpoint.fits(.chat, completion) && !CustomEndpoint.fits(.chat, message))
+        #expect(!CustomEndpoint.fits(.messages, error) && !CustomEndpoint.fits(.responses, error) && !CustomEndpoint.fits(.chat, error))
+        #expect(!CustomEndpoint.fits(.responses, data("<html>ok</html>")))
+    }
+
+    @Test func aKeptKeyStaysWithItsServer() {
+        #expect(CustomEndpoint.sameServer("https://gw.example.com/v1", "https://GW.example.com:443/v2"))
+        #expect(CustomEndpoint.sameServer("http://localhost:4000", "http://localhost:4000/v1"))
+        #expect(!CustomEndpoint.sameServer("https://gw.example.com", "https://other.example.com"))
+        #expect(!CustomEndpoint.sameServer("https://gw.example.com", "http://gw.example.com"))
+        #expect(!CustomEndpoint.sameServer("http://localhost:4000", "http://localhost:4001"))
+        #expect(!CustomEndpoint.sameServer("https://gw.example.com", "not an address"))
     }
 }
