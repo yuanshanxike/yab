@@ -2260,8 +2260,11 @@ static void Request(NSDictionary* request) {
   if ([method isEqual:@"shield.explain"]) {  // Loads WebKit's lists stopped: which rule did.
     NSArray* loads = [p[@"loads"] isKindOfClass:NSArray.class] ? p[@"loads"] : @[];
     NSMutableArray* rules = [NSMutableArray array];
-    for (id load in [loads subarrayWithRange:NSMakeRange(0, MIN(loads.count, (NSUInteger)200))])
-      [rules addObject:[load isKindOfClass:NSDictionary.class] ? ShieldExplain(Key(S(load, @"url")), Key(S(load, @"page"))) : @{@"rule": @""}];
+    // NSObject, not id: `id` here is the request's.
+    for (NSObject* load in [loads subarrayWithRange:NSMakeRange(0, MIN(loads.count, (NSUInteger)200))]) {
+      NSDictionary* one = [load isKindOfClass:NSDictionary.class] ? (NSDictionary*)load : nil;
+      [rules addObject:one ? ShieldExplain(Key(S(one, @"url")), Key(S(one, @"page"))) : @{@"rule": @""}];
+    }
     Reply(id, @{@"rules": rules}); return;
   }
   if ([method isEqual:@"power.energySaver"]) { EnergySaverRequest(p, id); return; }  // The browser's, no tab.
