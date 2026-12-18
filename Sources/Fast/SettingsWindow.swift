@@ -3199,6 +3199,9 @@ private struct SettingsWayIn<Rows: View>: View {
             } else if geminiChoices.inSettings(model.page) {
                 ArrivalFrame { GeminiArrival(browser: browser) }
             // Add Account's API keys: a page of their own in Models' place.
+            } else if model.page == .models, let page = apiKeys.endpoint, agentSetup.flow == nil {
+                CustomEndpointPage(browser: browser, page: page)
+                    .id("endpoint" + (page.editing ?? ""))
             } else if model.page == .models, let page = apiKeys.page, agentSetup.flow == nil {
                 APIKeyPage(browser: browser, page: page)
                     .id(page.provider.rawValue + (page.replacing ?? ""))

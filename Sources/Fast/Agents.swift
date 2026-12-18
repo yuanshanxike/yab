@@ -1427,6 +1427,9 @@ final class Agents: ObservableObject {
         }
         let binary = launch.binary
         session.account = launch.account?.id
+        if let endpoint = launch.account?.endpoint {
+            note(session, "Running on \(endpoint.name), \(endpoint.model)")
+        }
         var env = launch.env
         // Signed in first, through a tab of ours if need be.
         if await !signedIn(session, binary: binary, env: env) {
@@ -1542,6 +1545,12 @@ final class Agents: ObservableObject {
     private func fitCodex(_ session: Session) async {
         guard dispatchAllowed(session), let permit = session.providerPermit else { return }
         let home = session.env["CODEX_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+        if let endpoint = PlanAccounts.shared.account(session.account)?.endpoint {
+            // Your endpoint's model is yours to name; Codex's list is OpenAI's.
+            session.codexProvider = CustomEndpoint.codexProvider
+            session.ranModel = endpoint.model
+            return
+        }
         let config = Agents.codexTop((try? String(contentsOfFile: home + "/config.toml", encoding: .utf8)) ?? "")
         session.codexProvider = config["model_provider"]
         if let provider = config["model_provider"], provider != "openai" { return }
@@ -1566,6 +1575,8 @@ final class Agents: ObservableObject {
     func retryModel(_ session: Session, _ error: String) -> Bool {
         guard session.agent != .cursor, !session.remembering, session.modelRetries < 2,
               ChatProblem(error, agent: "").kind == .modelUnavailable else { return false }
+        // An endpoint of yours has the one model you named: nothing to swap to.
+        if PlanAccounts.shared.account(session.account)?.endpoint != nil { return false }
         let was = session.agent == .codex ? session.ranModel ?? session.model : session.model
         if session.agent == .codex {
             guard let was, let catalog = CodexCatalog.cached(session.binary, env: session.env) else { return false }
@@ -2127,9 +2138,14 @@ final class Agents: ObservableObject {
         let from = forking ? self.session(session.parent)?.thread : nil
         let serving = session.agent == .codex && Agents.codexServes[session.binary] == true
         if forking, session.agent == .codex, !serving { session.thread = from }
+        // An endpoint of yours (CustomEndpoint) always runs its own model:
+        // the plans' names mean nothing to it, nor do Codex's efforts.
+        let endpoint = PlanAccounts.shared.account(session.account)?.endpoint
         let launch = Launch(me: me, mcp: mcpArgs(session), brief: brief, thread: session.thread, fork: from,
                             full: session.full, textOnly: session.textOnly, permissionMode: session.permissionMode,
-                            model: session.model, effort: session.effort)
+                            model: endpoint?.model ?? session.model,
+                            effort: endpoint != nil && session.agent == .codex ? nil : session.effort,
+                            endpoint: endpoint)
         if session.agent == .cursor {
             args = ["--sandbox", "enabled"]
             if let model = session.model, !model.isEmpty { args += ["--model", model] }
@@ -2319,6 +2335,8 @@ final class Agents: ObservableObject {
         var permissionMode: String?
         var model: String?
         var effort: String?
+        /// Your own endpoint the run goes to, if the account is one.
+        var endpoint: CustomEndpoint? = nil
     }
 
     /// Codex's arguments: `app-server` when it serves, else `exec` with
@@ -2358,6 +2376,8 @@ final class Agents: ObservableObject {
         }
         // Text only: not even the browser's tools.
         if launch.textOnly { args += ["-c", "mcp_servers.\(Mcp.name).enabled=false"] }
+        // After the person's own provider, which a browser-only run carries.
+        if let endpoint = launch.endpoint { args += endpoint.codexOverrides() }
         if let model = launch.model { args += serving ? ["-c", "model=\"\(model)\""] : ["-m", model] }
         if let effort = launch.effort { args += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         // No system prompt of its own to append to, through exec: the

@@ -1,0 +1,103 @@
+import Foundation
+import Testing
+@testable import Fast
+
+/// A model endpoint of your own (CustomEndpoint): the address tidied the
+/// way each agent wants it, the key sent nowhere plain http could leak it,
+/// and the runs reaching it by env and `-c` overrides alone.
+@MainActor
+struct CustomEndpointTests {
+    private let magpie = CustomEndpoint(name: "magpie", url: "https://magpie.example.com/v1", model: "magpie-large")
+
+    @Test func claudeTakesTheAddressWithoutV1() {
+        #expect(CustomEndpoint.tidy(" https://gw.example.com/v1/ ", .anthropic) == "https://gw.example.com")
+        #expect(CustomEndpoint.tidy("https://gw.example.com/v1/messages", .anthropic) == "https://gw.example.com")
+        #expect(CustomEndpoint.tidy("https://gw.example.com/anthropic", .anthropic) == "https://gw.example.com/anthropic")
+    }
+
+    @Test func codexTakesTheAddressAsGivenWithoutResponses() {
+        #expect(CustomEndpoint.tidy("https://gw.example.com/v1/", .openai) == "https://gw.example.com/v1")
+        #expect(CustomEndpoint.tidy("https://gw.example.com/v1/responses", .openai) == "https://gw.example.com/v1")
+    }
+
+    @Test func plainHttpOnlyNearby() {
+        #expect(CustomEndpoint.tidy("http://localhost:4000/v1", .openai) == "http://localhost:4000/v1")
+        #expect(CustomEndpoint.tidy("http://127.0.0.1:8080", .anthropic) == "http://127.0.0.1:8080")
+        #expect(CustomEndpoint.tidy("http://192.168.1.20:4000/v1", .openai) != nil)
+        #expect(CustomEndpoint.tidy("http://magpie.tail1234.ts.net/v1", .openai) != nil)
+        #expect(CustomEndpoint.tidy("http://gw.example.com/v1", .openai) == nil)
+        #expect(CustomEndpoint.tidy("http://172.32.0.1/v1", .openai) == nil)
+        #expect(CustomEndpoint.tidy("ftp://gw.example.com", .openai) == nil)
+        #expect(CustomEndpoint.tidy("gw.example.com/v1", .openai) == nil)
+        #expect(CustomEndpoint.tidy("https://user:pw@gw.example.com", .openai) == nil)
+    }
+
+    @Test func claudeRunsGetTheAddressKeyAndModel() {
+        let endpoint = CustomEndpoint(name: "magpie", url: "https://magpie.example.com", model: "magpie-large")
+        let env = endpoint.apply(to: ["PATH": "/usr/bin"], format: .anthropic, key: "sk-test")
+        #expect(env["ANTHROPIC_BASE_URL"] == "https://magpie.example.com")
+        #expect(env["ANTHROPIC_API_KEY"] == "sk-test")
+        #expect(env["ANTHROPIC_AUTH_TOKEN"] == "sk-test")
+        for name in CustomEndpoint.modelNames { #expect(env[name] == "magpie-large") }
+        #expect(env[CustomEndpoint.codexKey] == nil)
+        #expect(env["PATH"] == "/usr/bin")
+    }
+
+    @Test func codexRunsGetOnlyTheirKey() {
+        let env = magpie.apply(to: ["ANTHROPIC_BASE_URL": "https://old.example.com"], format: .openai, key: "sk-test")
+        #expect(env[CustomEndpoint.codexKey] == "sk-test")
+        #expect(env["ANTHROPIC_BASE_URL"] == nil)
+    }
+
+    @Test func codexOverridesMakeAProviderOfItsOwn() {
+        let args = magpie.codexOverrides()
+        let values = args.indices.filter { args[$0] == "-c" }.map { args[$0 + 1] }
+        #expect(values.contains("model_provider=\"yab_endpoint\""))
+        #expect(values.contains("model_providers.yab_endpoint.base_url=\"https://magpie.example.com/v1\""))
+        #expect(values.contains("model_providers.yab_endpoint.env_key=\"YAB_ENDPOINT_API_KEY\""))
+        #expect(values.contains("model_providers.yab_endpoint.wire_api=\"responses\""))
+    }
+
+    @Test func tomlStringsAreEscaped() {
+        #expect(CustomEndpoint.toml("a\"b\\c\nd") == "\"a\\\"b\\\\cd\"")
+    }
+
+    @Test func aCodexTaskOnAnEndpointRunsItsModelAfterThePersonsProvider() {
+        let launch = Agents.Launch(me: "/Yab", mcp: ["mcp"], brief: "BRIEF", thread: nil, fork: nil, full: false,
+                                   model: "magpie-large", effort: nil, endpoint: magpie)
+        let args = Agents.codexArgs(launch, serving: false, browserOnly: ["-c", "model_provider=\"mine\""], message: "hi")
+        let mine = args.firstIndex(of: "model_provider=\"mine\"")
+        let ours = args.firstIndex(of: "model_provider=\"yab_endpoint\"")
+        #expect(mine != nil && ours != nil && mine! < ours!)
+        #expect(args.firstIndex(of: "-m").map { args[$0 + 1] } == "magpie-large")
+        #expect(!args.contains { $0.hasPrefix("model_reasoning_effort") })
+    }
+
+    @Test func yabsOwnCodexHelpersReachTheEndpointToo() {
+        let args = PlanText.codexArgs("x", out: "/tmp/o", model: "gpt-5.5-mini", effort: "low", endpoint: magpie)
+        #expect(args.firstIndex(of: "-m").map { args[$0 + 1] } == "magpie-large")
+        #expect(args.contains("model_provider=\"yab_endpoint\""))
+        #expect(!args.contains("model_reasoning_effort=\"low\""))
+        #expect(args.last == "x")
+    }
+
+    @Test func accountsSavedBeforeEndpointsStillRead() throws {
+        let old = #"{"id":"claude.key.abc123","cli":"claude","tail":"…1234"}"#
+        let account = try JSONDecoder().decode(PlanAccount.self, from: Data(old.utf8))
+        #expect(account.endpoint == nil)
+        #expect(account.keyed)
+        let mine = PlanAccount(id: "codex.endpoint.abc123", cli: "codex", tail: "…1234", endpoint: magpie)
+        let back = try JSONDecoder().decode(PlanAccount.self, from: JSONEncoder().encode(mine))
+        #expect(back == mine)
+        #expect(back.title == "magpie")
+    }
+
+    @Test func anEndpointAccountsEnvCarriesItsEndpoint() {
+        let account = PlanAccount(id: "claude.endpoint.abc123", cli: "claude", tail: "…1234",
+                                  endpoint: CustomEndpoint(name: "magpie", url: "https://magpie.example.com", model: "m"))
+        let env = PlanAccounts.environment(account, base: ["CLAUDE_CODE_OAUTH_TOKEN": "t"], secret: { _ in "sk-test" })
+        #expect(env["ANTHROPIC_BASE_URL"] == "https://magpie.example.com")
+        #expect(env["ANTHROPIC_API_KEY"] == "sk-test")
+        #expect(env["CLAUDE_CODE_OAUTH_TOKEN"] == nil)
+    }
+}

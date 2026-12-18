@@ -1110,9 +1110,14 @@ private struct PlanAccountRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AgentMark(cli: account.cli, side: Self.markSide)
+            if account.endpoint != nil {
+                // Your own endpoint: Models' tile, not a plan's app.
+                FeatureTile(icon: SettingsPage.models.icon, tint: SettingsPage.models.tint ?? .systemRed, side: Self.markSide)
+            } else {
+                AgentMark(cli: account.cli, side: Self.markSide)
+            }
             VStack(alignment: .leading, spacing: 3) { // design: SettingsRow's own gap
-                Text(AgentSetupModel.plan(account.cli))
+                Text(account.title)
                 Text(detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -1189,6 +1194,10 @@ private struct PlanAccountRow: View {
     /// whether tasks run on it now or it sits out.
     private var keyDetail: String {
         var parts = ["API key " + (account.tail ?? ""), "billed per use by " + AgentKey.provider(account.cli)]
+        if let endpoint = account.endpoint {
+            // What it asks for and where, and which agent runs it.
+            parts = [endpoint.model, endpoint.host, "via " + AgentSetupModel.name(account.cli)]
+        }
         if let until = accounts.quotas[account.id]?.out, accounts.out(account.id) {
             parts.append("Turned away, back " + PlanAccounts.when(until))
         } else if accounts.all(account.cli).count > 1, accounts.pick(account.cli)?.id == account.id {
@@ -1206,13 +1215,15 @@ private struct PlanAccountRow: View {
     }
 
     private var keyMenu: some View {
-        SettingsMoreMenu("More options for \(AgentKey.provider(account.cli)) key \(account.tail ?? "")", entries: keyEntries) {
+        SettingsMoreMenu("More options for \(account.endpoint?.name ?? AgentKey.provider(account.cli)) key \(account.tail ?? "")", entries: keyEntries) {
             Self.moreFace
         }
     }
 
     private func keyEntries() -> [SettingsMenuEntry] {
-        var entries: [SettingsMenuEntry] = [
+        var entries: [SettingsMenuEntry] = account.endpoint != nil ? [
+            .item("Edit Endpoint…") { APIKeys.shared.openEndpoint(editing: account.id) },
+        ] : [
             .item("Manage in \(AgentKey.console(account.cli))") {
                 browser.tuning = false
                 browser.open(AgentKey.keysPage(account.cli), foreground: true)
@@ -1226,7 +1237,7 @@ private struct PlanAccountRow: View {
         if ids.last != account.id {
             entries.append(.item("Move Down") { accounts.move(account.id, by: 1) })
         }
-        entries.append(.destructive("Remove Key") { accounts.remove(account.id) })
+        entries.append(.destructive(account.endpoint != nil ? "Remove Endpoint" : "Remove Key") { accounts.remove(account.id) })
         return entries
     }
 
@@ -1456,7 +1467,7 @@ private struct AddAccountRow: View {
                           note: !setup.installed(cli) ? "Set up first" : signed > 0 ? "\(signed) signed in" : nil)
         } + providers.map { provider in
             DropList.Line(title: provider.name + " API Key", picture: Glyphs.image("key", side: 16), note: "for " + provider.runs)
-        }
+        } + [DropList.Line(title: "Custom Endpoint", picture: Glyphs.image("key", side: 16), note: "your own model")]
         let list = DropList(options: lines, chosen: 0, divideBefore: clis.count, inset: DropFace.inset, alwaysSearch: true)
         shown = true
         DropPopup.show(list, under: view, width: 260) { index in
@@ -1464,6 +1475,7 @@ private struct AddAccountRow: View {
             guard let index else { return }
             if clis.indices.contains(index) { pick(clis[index]) }
             else if providers.indices.contains(index - clis.count) { APIKeys.shared.open(providers[index - clis.count]) }
+            else if index == clis.count + providers.count { APIKeys.shared.openEndpoint() }
         }
     }
 
