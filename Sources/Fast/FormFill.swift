@@ -235,15 +235,17 @@ extension Tab {
             if let dot = step.source.dot(address: address, writer: PlanText.writer) { one["dot"] = ["c": dot.color, "w": dot.words] }
             hints.append(one)
         }
-        web.call("return window.__yabForm ? window.__yabForm.hints(steps) : 0",
-                                arguments: ["steps": hints], in: .yab, frame: wallet.form.frame) { _ in }
+        web.call("return window.__yabForm ? window.__yabForm.hints(steps, accent) : 0",
+                                arguments: ["steps": hints, "accent": "#" + NSColor.controlAccentColor.hex],
+                                in: .yab, frame: wallet.form.frame) { _ in }
     }
 
     /// A draft written while the caret is in the form: its box shows it too.
     func formHintArrived(_ step: FormStep, _ text: String) {
         let dot = FormSource.draft.dot(writer: PlanText.writer).map { ["c": $0.color, "w": $0.words] } ?? [:]
-        builtPage?.call("return window.__yabForm ? window.__yabForm.hintOne(i, label, v, dot) : false",
-                                   arguments: ["i": step.field.index, "label": step.field.label, "v": text, "dot": dot],
+        builtPage?.call("return window.__yabForm ? window.__yabForm.hintOne(i, label, v, dot, accent) : false",
+                                   arguments: ["i": step.field.index, "label": step.field.label, "v": text, "dot": dot,
+                                               "accent": "#" + NSColor.controlAccentColor.hex],
                                    in: .yab, frame: wallet.form.frame) { _ in }
     }
 
