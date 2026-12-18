@@ -501,6 +501,8 @@ cp Resources/bins.dat "$APP/Contents/Resources/bins.dat"
 cp Resources/emoji.dat "$APP/Contents/Resources/emoji.dat"
 # Every emoji in Unicode's order, by part, for Change Icon (IconPicker.swift).
 cp Resources/emoji-groups.dat "$APP/Contents/Resources/emoji-groups.dat"
+# Lucide's icons and their words, Change Icon's third kind (LucideIcons.swift).
+cp Resources/lucide.dat "$APP/Contents/Resources/lucide.dat"
 # The hand an update's note is written in (UpdateDoodle.swift).
 cp Resources/Caveat.ttf "$APP/Contents/Resources/Caveat.ttf"
 mkdir -p "$APP/Contents/Resources/LaunchArrival"

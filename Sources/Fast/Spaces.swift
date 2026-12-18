@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 import SyncKit
 import WebKit
@@ -225,8 +226,8 @@ struct SpacePaint: Codable, Equatable {
     }
 }
 
-/// A space's emoji, at the size a symbol would be, or its symbol
-/// (SpaceSymbols) in the ink around it.
+/// A space's emoji, or its icon (SpaceSymbols, or Lucide's) in the ink
+/// around it, drawn as big as the emoji would be (MarkSize).
 struct SpaceMark: View {
     let icon: String
     var size: CGFloat
@@ -234,13 +235,70 @@ struct SpaceMark: View {
     var body: some View {
         if Spaces.isEmoji(icon) {
             Text(icon).font(.system(size: size + 1))
-        } else if let art = SpaceIconArt.art(icon) {
+        } else if let art = MarkSize.art(icon) {
+            let side = MarkSize.side(for: icon, emojiPoint: size + 1)
             Image(nsImage: art).renderingMode(.template).resizable()
-                .frame(width: size, height: size)
-                .accessibilityLabel(Text(SpaceIconArt.catalog[icon]?.arc ?? icon))
+                .frame(width: side, height: side)
+                .accessibilityLabel(Text(MarkSize.label(icon)))
         } else {
             Image(systemName: icon).font(.system(size: size, weight: .medium))
         }
+    }
+}
+
+/// How big an icon is drawn beside an emoji so the two look the same size.
+/// An emoji of a point size draws about that wide, edge to edge, while a
+/// drawing's ink leaves a margin inside its square: an icon framed at the
+/// emoji's point size came out plainly smaller than the emoji beside it.
+@MainActor
+enum MarkSize {
+    /// Apple Color Emoji's drawing, its side per point of the font: its
+    /// glyph's box, measured once on this Mac, or its advance.
+    static let emojiPerPoint: CGFloat = {
+        let font = CTFontCreateWithName("AppleColorEmoji" as CFString, 100, nil)
+        var units = Array("😀".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        guard CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count), glyphs[0] != 0 else { return 1 }
+        var box = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphs, &box, 1)
+        var advance = CGSize.zero
+        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advance, 1)
+        return perPoint(box: box, advance: advance.width, at: 100)
+    }()
+
+    /// The box if it is an emoji's, the advance if not, 1 if neither is.
+    nonisolated static func perPoint(box: CGRect, advance: CGFloat, at size: CGFloat) -> CGFloat {
+        let sane = (size * 0.6)...(size * 1.6)
+        let side = max(box.width, box.height)
+        if sane.contains(side) { return side / size }
+        if sane.contains(advance) { return advance / size }
+        return 1
+    }
+
+    /// How much of its square an emoji's picture fills.
+    static let emojiInk: CGFloat = 0.92
+
+    /// How much of its square an icon's ink fills: Lucide's 20 points of
+    /// 24, the Ionicons drawings 448 of 512, the Central ones about 20.4
+    /// of 24.
+    static func ink(_ icon: String) -> CGFloat {
+        if LucideIcons.isMark(icon) { return 20.0 / 24 }
+        if SpaceIconArt.catalog[icon]?.source.hasPrefix("ionicons:") == true { return 448.0 / 512 }
+        return 0.85
+    }
+
+    /// The side to draw an icon at, beside emoji of this point size.
+    static func side(for icon: String, emojiPoint: CGFloat) -> CGFloat {
+        (emojiPoint * emojiPerPoint * emojiInk / ink(icon)).rounded(.toNearestOrEven)
+    }
+
+    /// The drawing of a space's icon: Lucide's, or the Icon tab's.
+    static func art(_ icon: String) -> NSImage? {
+        LucideIcons.isMark(icon) ? LucideIcons.art(icon) : SpaceIconArt.art(icon)
+    }
+
+    static func label(_ icon: String) -> String {
+        LucideIcons.isMark(icon) ? LucideIcons.label(icon) : SpaceIconArt.catalog[icon]?.arc ?? icon
     }
 }
 
@@ -320,8 +378,10 @@ enum Spaces {
     /// An emoji as a picture, for a menu item, which takes images; a
     /// symbol as a template, inked as the menu's words are.
     static func picture(emoji: String, side: CGFloat) -> NSImage {
-        if !isEmoji(emoji), let art = SpaceIconArt.art(emoji)?.copy() as? NSImage {
-            art.size = NSSize(width: side * 0.7, height: side * 0.7)
+        if !isEmoji(emoji), let art = MarkSize.art(emoji)?.copy() as? NSImage {
+            // As big as the emoji drawn below would be, inside the side.
+            let drawn = min(side, MarkSize.side(for: emoji, emojiPoint: side * 0.86))
+            art.size = NSSize(width: drawn, height: drawn)
             return art
         }
         if !isEmoji(emoji), let symbol = NSImage(systemSymbolName: emoji, accessibilityDescription: nil)?
@@ -357,8 +417,10 @@ enum Spaces {
         routes = routing(saved)
         sharing = Set(saved.filter { !$0.ownSignIns }.map(\.id))
         // Symbols from before, each its emoji, written back once; one
-        // picked from the Icon tab (SpaceSymbols) stays.
-        let old = { (icon: String) in !isEmoji(icon) && !SpaceSymbols.all.contains { $0.symbol == icon } }
+        // picked from the Icon tab (SpaceSymbols) or Lucide's stays.
+        let old = { (icon: String) in
+            !isEmoji(icon) && !LucideIcons.isMark(icon) && !SpaceSymbols.all.contains { $0.symbol == icon }
+        }
         if saved.contains(where: { old($0.icon) }) {
             for at in saved.indices where old(saved[at].icon) {
                 saved[at].icon = symbols[saved[at].icon] ?? "📁"
