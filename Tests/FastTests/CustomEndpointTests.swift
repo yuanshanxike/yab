@@ -100,4 +100,40 @@ struct CustomEndpointTests {
         #expect(env["ANTHROPIC_API_KEY"] == "sk-test")
         #expect(env["CLAUDE_CODE_OAUTH_TOKEN"] == nil)
     }
+
+    // MARK: - Detect API
+
+    @Test func detectAsksResponsesFirstForOtherModels() {
+        let urls = CustomEndpoint.probes("https://gw.example.com/", model: "magpie-large").map(\.url)
+        #expect(urls == [
+            "https://gw.example.com/responses",
+            "https://gw.example.com/v1/responses",
+            "https://gw.example.com/v1/messages",
+            "https://gw.example.com/chat/completions",
+            "https://gw.example.com/v1/chat/completions",
+        ])
+    }
+
+    @Test func detectAsksMessagesFirstForClaudeAndTakesAPastedRoute() {
+        let probes = CustomEndpoint.probes("https://gw.example.com/v1/chat/completions", model: "claude-sonnet-4-6")
+        #expect(probes.first == CustomEndpoint.Probe(route: .messages, base: "https://gw.example.com", url: "https://gw.example.com/v1/messages"))
+        #expect(probes.map(\.url) == [
+            "https://gw.example.com/v1/messages",
+            "https://gw.example.com/v1/responses",
+            "https://gw.example.com/v1/chat/completions",
+        ])
+    }
+
+    @Test func detectVerdicts() {
+        let probes = CustomEndpoint.probes("http://localhost:4000", model: "magpie-large")
+        let responses = probes[0], responsesV1 = probes[1], messages = probes[2], chat = probes[3]
+        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 200)]) == .speaks(.openai, "http://localhost:4000/v1"))
+        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 200)]) == .speaks(.anthropic, "http://localhost:4000"))
+        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 404), (chat, 200)]) == .chatOnly)
+        #expect(CustomEndpoint.verdict([(responses, 401)]) == .refused)
+        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 400), (chat, 200)]) == .chatOnly)
+        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 422), (messages, 404), (chat, 404)]) == .speaks(.openai, "http://localhost:4000/v1"))
+        #expect(CustomEndpoint.verdict([(responses, 404), (responsesV1, 404), (messages, 404), (chat, 404)]) == .unknown)
+        #expect(CustomEndpoint.verdict([(responses, nil)]) == .unreachable)
+    }
 }

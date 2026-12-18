@@ -191,9 +191,133 @@ struct CustomEndpoint: Codable, Equatable, Sendable {
         return code < 500 ? .taken : .unreachable
     }
 
+    // MARK: - finding out which API it speaks
+
+    /// The routes Detect API asks at, in the order it asks.
+    enum Route: Equatable, Sendable { case messages, responses, chat }
+
+    struct Probe: Equatable, Sendable {
+        var route: Route
+        /// The address the account would keep, were this the one.
+        var base: String
+        /// Where the probe goes.
+        var url: String
+    }
+
+    /// What Detect API found.
+    enum Detected: Equatable, Sendable {
+        /// It answered on a route an agent runs: the API, and the address
+        /// to keep for it.
+        case speaks(Format, String)
+        /// Only Chat Completions answered, which neither agent runs.
+        case chatOnly
+        case refused
+        case unreachable
+        /// It answered, but on none of the routes.
+        case unknown
+    }
+
+    /// Every route worth asking at for an address typed however a person
+    /// has it: with or without /v1, or the whole route pasted. A Claude
+    /// model asks the Messages API first, anything else the Responses API.
+    static func probes(_ given: String, model: String) -> [Probe] {
+        var url = given.trimmingCharacters(in: .whitespacesAndNewlines)
+        while url.hasSuffix("/") { url.removeLast() }
+        for tail in ["/v1/messages", "/messages", "/responses", "/chat/completions"] where url.lowercased().hasSuffix(tail) {
+            url.removeLast(tail.count)
+            break
+        }
+        while url.hasSuffix("/") { url.removeLast() }
+        var root = url
+        if root.lowercased().hasSuffix("/v1") { root.removeLast(3) }
+        let bases = url.lowercased().hasSuffix("/v1") ? [url] : [url, url + "/v1"]
+        let messages = [Probe(route: .messages, base: root, url: root + "/v1/messages")]
+        let responses = bases.map { Probe(route: .responses, base: $0, url: $0 + "/responses") }
+        let chat = bases.map { Probe(route: .chat, base: $0, url: $0 + "/chat/completions") }
+        let claude = model.lowercased().contains("claude")
+        return (claude ? messages + responses : responses + messages) + chat
+    }
+
+    /// What the answers add up to, each probe with its status (nil: no
+    /// answer at all). A 2xx settles it; failing that, 400 or 422 means
+    /// the route is there and only disliked the tiny question; 404 and 405
+    /// mean it isn't there.
+    static func verdict(_ answers: [(Probe, Int?)]) -> Detected {
+        func found(_ probe: Probe) -> Detected {
+            probe.route == .messages ? .speaks(.anthropic, probe.base) : .speaks(.openai, probe.base)
+        }
+        let agent = answers.filter { $0.0.route != .chat }
+        let chat = answers.filter { $0.0.route == .chat }
+        if let hit = agent.first(where: { (200..<300).contains($0.1 ?? 0) }) { return found(hit.0) }
+        if answers.contains(where: { $0.1 == 401 || $0.1 == 403 }) { return .refused }
+        if chat.contains(where: { (200..<300).contains($0.1 ?? 0) }) { return .chatOnly }
+        if let near = agent.first(where: { $0.1 == 400 || $0.1 == 422 }) { return found(near.0) }
+        if chat.contains(where: { $0.1 == 400 || $0.1 == 422 }) { return .chatOnly }
+        return answers.allSatisfy({ $0.1 == nil }) ? .unreachable : .unknown
+    }
+
+    /// Asks the endpoint, with the key, the smallest question each route
+    /// takes, until one answers: a few tokens on its bill. A test world
+    /// answers from YAB_ENDPOINT_DETECT ("anthropic", "openai", "chat",
+    /// "refused", "unreachable").
+    static func detect(_ given: String, model: String, key: String) async -> Detected {
+        if Store.testing {
+            switch ProcessInfo.processInfo.environment["YAB_ENDPOINT_DETECT"] {
+            case "anthropic": return .speaks(.anthropic, given)
+            case "openai": return .speaks(.openai, given)
+            case "chat": return .chatOnly
+            case "refused": return .refused
+            default: return .unreachable
+            }
+        }
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var answers: [(Probe, Int?)] = []
+        for probe in probes(given, model: model) {
+            let code = await ask(probe, model: model, key: key)
+            // Nothing there at all: every other route is on the same host.
+            if code == nil, answers.isEmpty { return .unreachable }
+            answers.append((probe, code))
+            if probe.route != .chat, let code, (200..<300).contains(code) { break }
+            if code == 401 || code == 403 { break }
+        }
+        return verdict(answers)
+    }
+
+    private static func ask(_ probe: Probe, model: String, key: String) async -> Int? {
+        guard let url = URL(string: probe.url) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        let body: [String: Any]
+        switch probe.route {
+        case .messages:
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            body = ["model": model, "max_tokens": 1, "messages": [["role": "user", "content": "Hi"]]]
+        case .responses:
+            body = ["model": model, "input": "Hi", "max_output_tokens": 16]
+        case .chat:
+            body = ["model": model, "max_tokens": 1, "messages": [["role": "user", "content": "Hi"]]]
+        }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (_, response) = try? await session.data(for: request) else { return nil }
+        return (response as? HTTPURLResponse)?.statusCode
+    }
+
     // MARK: - words
 
     static func refused(_ name: String) -> String { "\(name) didn’t take this key. Check it and paste it again." }
     static func unreachable(_ name: String) -> String { "Couldn’t reach \(name). Check the address and your connection." }
+    static func speaks(_ name: String, _ format: Format) -> String {
+        "\(name) speaks the \(format == .openai ? "Responses" : "Messages") API, so \(format == .openai ? "Codex" : "Claude Code") will run it."
+    }
+    static func chatOnly(_ name: String) -> String {
+        "\(name) only answers Chat Completions, which neither Claude Code nor Codex runs."
+    }
+    static func unknown(_ name: String) -> String {
+        "\(name) answered, but not as the Messages, Responses or Chat Completions API. Check the address and the model."
+    }
     static let badAddress = "Use an https address, or http only to this Mac or your local network."
 }

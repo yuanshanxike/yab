@@ -20,6 +20,21 @@ struct CustomEndpointPage: View {
     @State private var checking = false
     @State private var trouble: String?
     @State private var filled = false
+    @State private var detecting = false
+    @State private var found: Found?
+
+    /// What Detect API found, said only while the API and the address are
+    /// still the ones it found.
+    private struct Found: Equatable {
+        var words: String
+        var format: CustomEndpoint.Format
+        var url: String
+    }
+
+    private var foundWords: String? {
+        guard let found, found.format == format, found.url == url else { return nil }
+        return found.words
+    }
 
     /// The account it edits, while it is still here.
     private var editing: PlanAccount? { page.editing.flatMap { accounts.account($0) } }
@@ -31,7 +46,15 @@ struct CustomEndpointPage: View {
         trimmed(name).isEmpty || trimmed(url).isEmpty || trimmed(model).isEmpty || (editing == nil && trimmed(key).isEmpty)
     }
 
+    /// Detect API needs all it will send: only while adding, the key typed.
+    private var undetectable: Bool {
+        editing != nil || trimmed(url).isEmpty || trimmed(model).isEmpty || trimmed(key).isEmpty
+    }
+
+    private var busy: Bool { checking || detecting }
+
     private var title: String {
+        if detecting { return "Asking \(trimmed(name).isEmpty ? "the endpoint" : trimmed(name)) which API it speaks…" }
         if checking { return "Checking the key with \(trimmed(name).isEmpty ? "the endpoint" : trimmed(name))…" }
         return editing == nil ? "Add a Custom Endpoint" : "Edit \(editing?.title ?? "Endpoint")"
     }
@@ -60,7 +83,7 @@ struct CustomEndpointPage: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 340)
-                    .disabled(checking || editing != nil)
+                    .disabled(busy || editing != nil)
                     .padding(.top, 16)
                     VStack(spacing: 8) {
                         field("Name", text: $name, prompt: "magpie")
@@ -71,7 +94,7 @@ struct CustomEndpointPage: View {
                             .labelsHidden()
                             .multilineTextAlignment(.leading)
                             .frame(width: 340)
-                            .disabled(checking)
+                            .disabled(busy)
                             .onSubmit { go() }
                             .onChange(of: key) { _, _ in trouble = nil }
                     }
@@ -80,20 +103,39 @@ struct CustomEndpointPage: View {
                         TroubleLine(words: trouble)
                             .frame(maxWidth: 360)
                             .padding(.top, 12)
+                    } else if let words = foundWords {
+                        Text(words)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 340)
+                            .padding(.top, 12)
                     }
-                    if checking {
-                        Button("Cancel") { checking = false }
-                            .settingsButton(.quiet)
-                            .padding(.top, 20)
+                    if busy {
+                        Button("Cancel") {
+                            checking = false
+                            detecting = false
+                        }
+                        .settingsButton(.quiet)
+                        .padding(.top, 20)
                     } else {
-                        Button(editing == nil ? "Add Endpoint" : "Save") { go() }
-                            .settingsButton(.primary)
-                            .disabled(blank)
-                            .padding(.top, 20)
+                        HStack(spacing: 8) {
+                            if editing == nil {
+                                Button("Detect API") { detect() }
+                                    .settingsButton(.quiet)
+                                    .disabled(undetectable)
+                                    .keyTip("Asks the endpoint which API it speaks, using a few tokens")
+                            }
+                            Button(editing == nil ? "Add Endpoint" : "Save") { go() }
+                                .settingsButton(.primary)
+                                .disabled(blank)
+                        }
+                        .padding(.top, 20)
                     }
                 }
-                .animation(Motion.settle, value: checking)
+                .animation(Motion.settle, value: busy)
                 .animation(Motion.settle, value: trouble)
+                .animation(Motion.settle, value: foundWords)
             }
             Button {
                 keys.endpoint = nil
@@ -129,7 +171,7 @@ struct CustomEndpointPage: View {
             .multilineTextAlignment(.leading)
             .autocorrectionDisabled()
             .frame(width: 340)
-            .disabled(checking)
+            .disabled(busy)
             .onSubmit { go() }
             .onChange(of: text.wrappedValue) { _, _ in trouble = nil }
     }
@@ -149,12 +191,45 @@ struct CustomEndpointPage: View {
     private var mark: some View {
         let size: CGFloat = 56
         return FeatureTile(icon: SettingsPage.models.icon, tint: SettingsPage.models.tint ?? .systemRed, side: size)
-            .overlay { Seam(size: size, corner: size * 0.26, working: checking, ticked: false) }
+            .overlay { Seam(size: size, corner: size * 0.26, working: busy, ticked: false) }
             .accessibilityHidden(true)
     }
 
+    /// Asks the endpoint which API it speaks, then picks that API and the
+    /// address it answered at, or says why neither agent can run it.
+    private func detect() {
+        guard !undetectable, !busy else { return }
+        guard CustomEndpoint.tidy(url, .openai) != nil else {
+            trouble = CustomEndpoint.badAddress
+            return
+        }
+        detecting = true
+        trouble = nil
+        found = nil
+        let called = trimmed(name).isEmpty ? "The endpoint" : trimmed(name)
+        let given = url
+        let asked = model
+        let secret = key
+        Task {
+            let detected = await CustomEndpoint.detect(given, model: asked, key: secret)
+            // Cancel pressed meanwhile: nothing said, the page stays.
+            guard detecting else { return }
+            detecting = false
+            switch detected {
+            case .speaks(let api, let address):
+                format = api
+                url = address
+                found = Found(words: CustomEndpoint.speaks(called, api), format: api, url: address)
+            case .chatOnly: trouble = CustomEndpoint.chatOnly(called)
+            case .refused: trouble = CustomEndpoint.refused(called)
+            case .unreachable: trouble = CustomEndpoint.unreachable(called)
+            case .unknown: trouble = CustomEndpoint.unknown(called)
+            }
+        }
+    }
+
     private func go() {
-        guard !blank, !checking else { return }
+        guard !blank, !busy else { return }
         guard let address = CustomEndpoint.tidy(url, format) else {
             trouble = CustomEndpoint.badAddress
             return
