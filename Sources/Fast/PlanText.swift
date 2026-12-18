@@ -34,11 +34,15 @@ enum PlanText {
     ]
 
     /// Codex's arguments for one run with no tools, the prompt last.
-    nonisolated static func codexArgs(_ prompt: String, out: String, model: String?, effort: String) -> [String] {
+    nonisolated static func codexArgs(_ prompt: String, out: String, model: String?, effort: String,
+                                      endpoint: CustomEndpoint? = nil) -> [String] {
         var args = ["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-                    "-s", "read-only", "-c", #"web_search="disabled""#, "-c", "model_reasoning_effort=\"\(effort)\"", "-o", out]
+                    "-s", "read-only", "-c", #"web_search="disabled""#]
+        // An endpoint of yours: its provider and its model, no effort.
+        if let endpoint { args += endpoint.codexOverrides() } else { args += ["-c", "model_reasoning_effort=\"\(effort)\""] }
+        args += ["-o", out]
         for feature in codexOff { args += ["--disable", feature] }
-        if let model { args += ["-m", model] }
+        if let model = endpoint?.model ?? model { args += ["-m", model] }
         return args + [prompt]
     }
 
@@ -90,7 +94,8 @@ enum PlanText {
             } else if cli == "codex", let codex = launch?.binary {
                 let out = folder.appendingPathComponent("answer-\(UUID().uuidString).txt")
                 defer { try? FileManager.default.removeItem(at: out) }
-                let args = codexArgs(system + "\n\n" + prompt, out: out.path, model: codexModel, effort: codexEffort)
+                let args = codexArgs(system + "\n\n" + prompt, out: out.path, model: codexModel, effort: codexEffort,
+                                     endpoint: launch?.account?.endpoint)
                 _ = await Shell.timed("/bin/bash", ["-c", "exec \"$0\" \"$@\" </dev/null", codex] + args, env: env, limit: limit, in: folder, permit: permit)
                 text = (try? String(contentsOf: out, encoding: .utf8)) ?? ""
             } else if cli == "gemini", let agy = found.gemini {

@@ -54,6 +54,18 @@ final class APIKeys: ObservableObject {
     }
 
     @Published var page: Page?
+    /// Add Custom Endpoint's page (CustomEndpointPage), in Models' place
+    /// as the key page is: the account it edits, if any.
+    @Published var endpoint: EndpointPage?
+
+    struct EndpointPage: Equatable {
+        var editing: String?
+    }
+
+    func openEndpoint(editing: String? = nil) {
+        page = nil
+        endpoint = EndpointPage(editing: editing)
+    }
     /// OpenRouter's keys, by id, in the order Jev tries them.
     @Published private(set) var openRouter: [String] = OpenRouterKey.ids
     @Published var on = OpenRouterKey.on {
@@ -63,6 +75,7 @@ final class APIKeys: ObservableObject {
     var anyOpenRouter: Bool { !openRouter.isEmpty }
 
     func open(_ provider: Provider, replacing: String? = nil) {
+        endpoint = nil
         page = Page(provider: provider, replacing: replacing)
     }
 
