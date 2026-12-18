@@ -354,6 +354,12 @@ enum NativeActions {
                    required: ["site", "value"], undo: true),
             action("site.keep_awake", "Never put a site's tabs to sleep (Settings › Tabs › Always keep these sites awake)", "application",
                    ["site": ["type": "string", "maxLength": 160], "value": ["type": "boolean"]], required: ["site", "value"], undo: true),
+            // Site Controls' "Block ads and trackers" for one site. Turning
+            // blocking off is the person's call, so false asks them first.
+            action("site.set_shield", "Block ads and trackers on a site, or stop blocking there (Site Controls' Block ads and trackers); stopping asks the person", "application",
+                   ["site": ["type": "string", "maxLength": 160, "description": "A host such as github.com; www is dropped, other subdomains are sites of their own"],
+                    "value": ["type": "boolean", "description": "true: block on this site as everywhere; false: stop blocking on this site only"]],
+                   required: ["site", "value"], undo: true, permission: "confirm"),
             action("pages.set_fonts", "Set default website fonts", "application", ["size": ["type": "integer", "minimum": 9, "maximum": 72], "minimum": ["type": "integer", "minimum": 0, "maximum": 72], "standard": string, "serif": string, "sans": string, "fixed": string], undo: true),
             action("mail.connect", "Connect Gmail", "application", ["email": string], permission: "user_oauth"),
             action("mail.reconnect", "Reconnect Gmail", "mailAccount", [:], permission: "user_oauth"),

@@ -25,9 +25,23 @@ extension Mcp {
                 "Read the currently selected element's matched and computed styles from Developer Tools. Does not edit styles or run page code.",
                 ["tab": tab],
                 required: ["tab"], call: devtoolsCall),
+        McpTool("requests", .read("Read a Tab's Requests"),
+                "Read what a non-private tab's current page loaded, without opening Developer Tools: each load's type, timing, status, size and protocol (from the page's Resource Timing), what Yab's ad and tracker lists or its local network guard stopped, with the rule that stopped it where it can be named, the page's own load failure, and, with watch, the fetches and XHRs that failed and the console's errors and warnings. Use it to see why a page or a sign-in check breaks: a blocked script, a 403, a request that hangs. filter keeps addresses containing it; only narrows to blocked, failed or slow (slowMs, default 1000) loads. Secret-looking query values are redacted; headers, cookies and bodies are never read. native_context with site, and native_apply site.set_shield, read and change the site's blocking.",
+                ["tab": tab, "filter": ["type": "string"], "only": ["type": "string", "enum": ["all", "blocked", "failed", "slow"]],
+                 "slowMs": ["type": "integer", "minimum": 0, "maximum": 600000],
+                 "watch": ["type": "boolean", "description": "Start logging this tab's fetches and XHRs with their status and failures, and its console errors and warnings, from now on (reload to catch the first ones)"],
+                 "limit": ["type": "integer", "minimum": 1, "maximum": 200]],
+                required: ["tab"]) { name, input, id in
+            var request = input
+            request["do"] = "agent-requests"
+            request["id"] = id ?? ""
+            request.removeValue(forKey: "tab")
+            let got = ask(request)
+            return text((try? JSONSerialization.data(withJSONObject: got, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", error: got["error"] != nil)
+        },
         McpTool("native_context", .read("Read Yab's Settings"),
-                "Read Yab's own current settings, spaces, tabs, folders, live folders, mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
-                ["query": ["type": "string"], "section": ["type": "string", "enum": ["summary", "settings", "catalog"]],
+                "Read Yab's own current settings, spaces, tabs, folders, live folders, mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. site reads one site's own settings: whether ads and trackers are blocked there, dark pages, engine, kept awake, zoom and its links' space, each with the action that changes it. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
+                ["query": ["type": "string"], "site": ["type": "string", "description": "A host or address such as github.com: that site's own settings"], "section": ["type": "string", "enum": ["summary", "settings", "catalog"]],
                   "includeCatalog": ["type": "boolean"], "target": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["application", "tab", "space", "folder", "liveFolder", "mailAccount"]], "id": ["type": "string"]], "required": ["kind", "id"]],
                   "action": ["type": "string", "description": "Read-only action preview; give its target and arguments to get the exact resourceVersion. Required for aggregate actions such as pin, move, group, reorder, site zoom and space deletion"], "arguments": ["type": "object"],
                   "offset": ["type": "integer", "minimum": 0], "limit": ["type": "integer", "minimum": 1, "maximum": 50]], call: nativeCall),
@@ -35,7 +49,7 @@ extension Mcp {
                 "List native Yab actions with their strict argument schemas, targetKind, undo support and permission requirements. Query matches the id or title. Only listed actions can be performed; settings marked user_only cannot be changed by an agent.",
                 ["query": ["type": "string"]], call: nativeCall),
         McpTool("native_apply", .risky("Change Yab", outside: false),
-                "Perform a native Yab action explicitly requested by the user: settings (mail's and sync's too), which space a site's links open in, spaces, tabs and their folders, live folders, page fonts, a mail account's notifications and read statuses, or connecting Gmail. Read native_context and native_actions first. Give the exact target id/kind and schema arguments, expectedVersion from context where available, and a unique requestId for this effect. Reuse the same requestId on retries, never for another payload. needs_user means a confirmation in Yab; running means OAuth is still pending. Follow native_operation until verified; never claim completion beforehand. This does not grant Mac access or permission to change the agent's own rules.",
+                "Perform a native Yab action explicitly requested by the user: settings (mail's and sync's too), which space a site's links open in, spaces, tabs and their folders, live folders, page fonts, a site's own settings (blocking ads and trackers there, dark pages, engine, sleep), a mail account's notifications and read statuses, or connecting Gmail. Read native_context and native_actions first. Give the exact target id/kind and schema arguments, expectedVersion from context where available, and a unique requestId for this effect. Reuse the same requestId on retries, never for another payload. needs_user means a confirmation in Yab; running means OAuth is still pending. Follow native_operation until verified; never claim completion beforehand. This does not grant Mac access or permission to change the agent's own rules.",
                 ["action": ["type": "string"], "target": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["application", "space", "tab", "folder", "liveFolder", "mailAccount"]], "id": ["type": "string"]], "required": ["kind", "id"], "additionalProperties": false],
                   "arguments": ["type": "object"], "expectedVersion": ["type": "string"], "requestId": ["type": "string", "maxLength": 128]],
                 required: ["action", "target", "arguments", "requestId"],
@@ -292,10 +306,20 @@ extension Mcp {
             return done(got) { text((got["timeout"] as? Bool ?? false) ? "Still waiting, not there yet." : "Ready: \(got["title"] ?? "") · \(got["url"] ?? "")") }
         },
         McpTool("eval", .risky("Run JavaScript"),
-                "Run JavaScript in an agent tab (isolated from the page's own scripts, same DOM) and return its value: a promise's, awaited up to 20 s, when the script is one expression (an async IIFE) or uses await and ends in return. Prefer snapshot and click. A click, submit or Enter in it on a Send, Pay, Delete or like button waits for the user's yes, as click does, and is made after the script. Send, pay or delete through the page's own buttons, never around them with fetch or a URL.",
-                ["tab": tab, "js": ["type": "string"]],
+                "Run JavaScript in an agent tab (isolated from the page's own scripts, same DOM) and return its value: a promise's, awaited up to 20 s, when the script is one expression (an async IIFE) or uses await and ends in return. Prefer snapshot and click. A click, submit or Enter in it on a Send, Pay, Delete or like button waits for the user's yes, as click does, and is made after the script. Send, pay or delete through the page's own buttons, never around them with fetch or a URL. world \"page\" runs it as the page's own code instead, to read the page's globals and its framework's state or call its functions; the user says yes first, once a task and site, and its presses aren't held, so still send, pay or delete only with click.",
+                ["tab": tab, "js": ["type": "string"],
+                 "world": ["type": "string", "enum": ["agent", "page"], "description": "agent (default): Yab's own world for agents; page: the page's own, asked of the user first"]],
                 required: ["tab", "js"],
                 acts: true) { name, input, id in
+            if input["world"] as? String == "page" {
+                let got = patient(["do": "agent-eval", "id": id ?? "", "js": input["js"] as? String ?? "", "world": "page"])
+                return done(got) {
+                    let value = got["value"] ?? NSNull()
+                    let data = (try? JSONSerialization.data(withJSONObject: ["v": value], options: [.fragmentsAllowed]))
+                        .flatMap { String(data: $0, encoding: .utf8) } ?? "\(value)"
+                    return allowed(got, text(String(data.dropFirst(5).dropLast())))
+                }
+            }
             var got = ask(["do": "agent-eval", "id": id ?? "", "js": input["js"] as? String ?? ""])
             // A press in it waits for the person's yes, and is made on it.
             if got["asking"] as? Bool == true {

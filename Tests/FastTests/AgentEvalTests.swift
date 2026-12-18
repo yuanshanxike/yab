@@ -127,4 +127,17 @@ final class AgentEvalTests: XCTestCase {
         XCTAssertNil(AgentPage.awaited("class A {}"))
         XCTAssertNil(AgentPage.awaited("}{"))
     }
+
+    // world "page": the page's own globals, which the agents' world can't
+    // see, and a promise of theirs awaited.
+    func testThePagesOwnWorldSeesItsGlobals() async throws {
+        _ = try await web.evaluateJavaScript("window.yabApp = { state: 'ready', later: () => new Promise(r => setTimeout(() => r(41), 30)) }; true")
+        let agents = await value("typeof window.yabApp")
+        XCTAssertEqual(agents as? String, "undefined")
+        let page = await withCheckedContinuation { go in AgentPage.eval(web, "await window.yabApp.later() + 1", in: .page) { go.resume(returning: $0) } }
+        guard case .success(let got) = page else { return XCTFail("the page's world didn't run it") }
+        XCTAssertEqual(got as? Int, 42)
+        let state = await withCheckedContinuation { go in AgentPage.eval(web, "window.yabApp.state", in: .page) { go.resume(returning: $0) } }
+        XCTAssertEqual(try? state.get() as? String, "ready")
+    }
 }
