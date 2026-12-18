@@ -102,6 +102,18 @@ struct CustomEndpoint: Codable, Equatable, Sendable {
         }
     }
 
+    /// Whether two addresses are the same server: scheme, host and port.
+    /// A key kept for one is never sent to another.
+    static func sameServer(_ one: String, _ other: String) -> Bool {
+        func server(_ url: String) -> (String, String, Int)? {
+            guard let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+                  let host = parts.host?.lowercased() else { return nil }
+            return (scheme, host, parts.port ?? (scheme == "http" ? 80 : 443))
+        }
+        guard let one = server(one), let other = server(other) else { return false }
+        return one == other
+    }
+
     /// Its host, for the row: "gateway.example.com".
     var host: String { URLComponents(string: url)?.host ?? url }
 
@@ -238,28 +250,46 @@ struct CustomEndpoint: Codable, Equatable, Sendable {
         return (claude ? messages + responses : responses + messages) + chat
     }
 
-    /// What the answers add up to, each probe with its status (nil: no
-    /// answer at all). A 2xx settles it; failing that, 400 or 422 means
-    /// the route is there and only disliked the tiny question; 404 and 405
-    /// mean it isn't there.
-    static func verdict(_ answers: [(Probe, Int?)]) -> Detected {
-        func found(_ probe: Probe) -> Detected {
-            probe.route == .messages ? .speaks(.anthropic, probe.base) : .speaks(.openai, probe.base)
+    /// One probe's answer: its status (nil: no answer at all) and whether
+    /// the body is the route's own reply, not just any JSON a proxy sends.
+    struct Answer: Equatable, Sendable {
+        var code: Int?
+        var fits = false
+    }
+
+    /// What the answers add up to. Only a 2xx whose body is that API's own
+    /// reply counts: a 400 or 422 is what any gateway says to a route it
+    /// doesn't have as readily as to a question it disliked, so those leave
+    /// it unknown, the API to pick by hand. With no reply anywhere, a key
+    /// turned down on any route is a key it doesn't know.
+    static func verdict(_ answers: [(Probe, Answer)]) -> Detected {
+        let replied = answers.filter { ($0.1.code ?? 0) >= 200 && ($0.1.code ?? 0) < 300 && $0.1.fits }
+        if let hit = replied.first(where: { $0.0.route != .chat }) {
+            return hit.0.route == .messages ? .speaks(.anthropic, hit.0.base) : .speaks(.openai, hit.0.base)
         }
-        let agent = answers.filter { $0.0.route != .chat }
-        let chat = answers.filter { $0.0.route == .chat }
-        if let hit = agent.first(where: { (200..<300).contains($0.1 ?? 0) }) { return found(hit.0) }
-        if answers.contains(where: { $0.1 == 401 || $0.1 == 403 }) { return .refused }
-        if chat.contains(where: { (200..<300).contains($0.1 ?? 0) }) { return .chatOnly }
-        if let near = agent.first(where: { $0.1 == 400 || $0.1 == 422 }) { return found(near.0) }
-        if chat.contains(where: { $0.1 == 400 || $0.1 == 422 }) { return .chatOnly }
-        return answers.allSatisfy({ $0.1 == nil }) ? .unreachable : .unknown
+        if !replied.isEmpty { return .chatOnly }
+        if answers.allSatisfy({ $0.1.code == nil }) { return .unreachable }
+        if answers.contains(where: { $0.1.code == 401 || $0.1.code == 403 }) { return .refused }
+        return .unknown
+    }
+
+    /// Whether a reply's body is what the route itself sends back.
+    static func fits(_ route: Route, _ data: Data) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        switch route {
+        case .messages:
+            return json["type"] as? String == "message" && json["content"] is [Any]
+        case .responses:
+            return json["object"] as? String == "response" || (json["output"] is [Any] && json["choices"] == nil)
+        case .chat:
+            return json["choices"] is [Any]
+        }
     }
 
     /// Asks the endpoint, with the key, the smallest question each route
-    /// takes, until one answers: a few tokens on its bill. A test world
-    /// answers from YAB_ENDPOINT_DETECT ("anthropic", "openai", "chat",
-    /// "refused", "unreachable").
+    /// takes, until an agent's route answers: a few tokens on its bill. A
+    /// test world answers from YAB_ENDPOINT_DETECT ("anthropic", "openai",
+    /// "chat", "refused", "unreachable").
     static func detect(_ given: String, model: String, key: String) async -> Detected {
         if Store.testing {
             switch ProcessInfo.processInfo.environment["YAB_ENDPOINT_DETECT"] {
@@ -272,20 +302,19 @@ struct CustomEndpoint: Codable, Equatable, Sendable {
         }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        var answers: [(Probe, Int?)] = []
+        var answers: [(Probe, Answer)] = []
         for probe in probes(given, model: model) {
-            let code = await ask(probe, model: model, key: key)
+            let answer = await ask(probe, model: model, key: key)
             // Nothing there at all: every other route is on the same host.
-            if code == nil, answers.isEmpty { return .unreachable }
-            answers.append((probe, code))
-            if probe.route != .chat, let code, (200..<300).contains(code) { break }
-            if code == 401 || code == 403 { break }
+            if answer.code == nil, answers.isEmpty { return .unreachable }
+            answers.append((probe, answer))
+            if probe.route != .chat, answer.fits, let code = answer.code, (200..<300).contains(code) { break }
         }
         return verdict(answers)
     }
 
-    private static func ask(_ probe: Probe, model: String, key: String) async -> Int? {
-        guard let url = URL(string: probe.url) else { return nil }
+    private static func ask(_ probe: Probe, model: String, key: String) async -> Answer {
+        guard let url = URL(string: probe.url) else { return Answer(code: nil) }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -302,8 +331,9 @@ struct CustomEndpoint: Codable, Equatable, Sendable {
             body = ["model": model, "max_tokens": 1, "messages": [["role": "user", "content": "Hi"]]]
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let (_, response) = try? await session.data(for: request) else { return nil }
-        return (response as? HTTPURLResponse)?.statusCode
+        guard let (data, response) = try? await session.data(for: request), let code = (response as? HTTPURLResponse)?.statusCode
+        else { return Answer(code: nil) }
+        return Answer(code: code, fits: fits(probe.route, data))
     }
 
     // MARK: - words
@@ -317,7 +347,8 @@ struct CustomEndpoint: Codable, Equatable, Sendable {
         "\(name) only answers Chat Completions, which neither Claude Code nor Codex runs."
     }
     static func unknown(_ name: String) -> String {
-        "\(name) answered, but not as the Messages, Responses or Chat Completions API. Check the address and the model."
+        "Couldn’t tell which API \(name) speaks. Check the address and the model, or pick the API yourself."
     }
+    static let newServerKey = "Paste the key for the new address. The old key is only sent to the server it was saved for."
     static let badAddress = "Use an https address, or http only to this Mac or your local network."
 }
