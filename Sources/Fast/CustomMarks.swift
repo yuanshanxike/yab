@@ -19,6 +19,9 @@ enum CustomMarks {
             image = IconMarks.art(String(mark.dropFirst(5)))
         } else if mark.hasPrefix("space:") {
             image = SpaceIconArt.art(String(mark.dropFirst(6)))
+        } else if LucideIcons.isMark(mark) {
+            // One of Lucide's, a template as the icons are.
+            image = LucideIcons.art(mark)
         } else if mark.count > 1, mark.contains(":") {
             // A kind of mark a newer Yab on another Mac knows: its site's
             // icon here, never the words drawn as though an emoji.
