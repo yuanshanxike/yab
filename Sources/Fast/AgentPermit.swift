@@ -124,6 +124,9 @@ struct AgentPermit: Equatable {
     /// payment, not a sign-in, not Messages.
     var ruleLabel: String? {
         switch kind {
+        // Page scripts are asked once a task and site, never kept for the
+        // site: their first word, Allow, would be every Allow button's rule.
+        case .press(_, let ref) where ref == AgentPageWorld.ref: return nil
         case .press(let label, _): return pays || AgentRules.paying(label) ? nil : label
         case .upload: return "Upload"
         default: return nil
@@ -1082,8 +1085,10 @@ extension AgentPage {
     /// last value what comes back.
     /// `world` .page runs it as the page's own code (eval's world "page"),
     /// which the press guard doesn't reach: asked of the person first.
+    /// `origin`, when given, is the only page it runs on: one that moved
+    /// elsewhere meanwhile runs none of it.
     static func eval(_ web: any PageHandle, _ js: String, patience: Double = 20, in world: PageWorld = .agentEval,
-                     _ done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
+                     origin: String? = nil, _ done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
         let checked: @MainActor (Result<Any?, Error>) -> Void = { result in
             Task { @MainActor in
                 guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
@@ -1091,7 +1096,10 @@ extension AgentPage {
             }
         }
         let execute = {
-            let guardBody = AgentSecrets.guardBody
+            var guardBody = AgentSecrets.guardBody
+            if let origin {
+                guardBody += "{ if (location.origin !== \(String(reflecting: origin))) throw new Error('The page moved to another site before the script ran; none of it ran.'); } "
+            }
             guard let body = awaited(js, patience: patience) else {
                 web.run(guardBody + js, in: world) { result in MainActor.assumeIsolated { checked(result) } }
                 return
