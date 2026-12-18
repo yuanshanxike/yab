@@ -1,0 +1,185 @@
+# Packages yab Dev every time something lands on main (a merged pull request,
+# a direct push, or a fork sync), and on demand from the Actions tab.
+#
+# Why yab Dev and not "yab": `./build.sh release dmg` needs the maintainers'
+# release scripts (scripts/release), which are left out of the public tree,
+# so it stops before compiling. yab Dev is the build AGENTS.md says to work
+# on: its own bundle id, data and keychain items, so it lives beside an
+# official yab without touching it, and it has no update feed, so it never
+# replaces itself with an upstream build.
+#
+# Output: one Actions artifact per run, "yab-Dev-<version>-<build>-<sha>",
+# holding "yab Dev.dmg" (the app and an Applications shortcut) and
+# "yab Dev.zip". Open the run in the Actions tab to download it.
+#
+# Signing:
+# - With no secrets the app is signed ad hoc, as on a contributor's Mac. It
+#   runs on Apple silicon, but macOS blocks it the first time because it was
+#   downloaded: allow it in System Settings > Privacy & Security, or run
+#   `xattr -dr com.apple.quarantine "/Applications/yab Dev.app"` once.
+# - With these repository secrets (Settings > Secrets and variables >
+#   Actions) it is signed with Developer ID instead:
+#     MACOS_CERTIFICATE_P12       base64 of a "Developer ID Application" .p12
+#     MACOS_CERTIFICATE_PASSWORD  that .p12's password
+# - And with these as well it is notarized and stapled, so it opens anywhere
+#   without the warning:
+#     APPLE_ID            the Apple Account email of the developer team
+#     APPLE_TEAM_ID       the team's 10-character id
+#     APPLE_APP_PASSWORD  an app-specific password for that Apple Account
+#
+# Safety: runs only for pushes to this repository's main and manual runs,
+# never for pull requests, so a pull request's code never sees the secrets.
+# GitHub-hosted runner only, never self-hosted (see ci.yml).
+
+name: Package
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One package per commit on main; a newer push cancels an older run that is
+# still compiling.
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package yab Dev
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+      APP: build/yab Dev.app
+      # A fresh runner has nothing to reuse; always compile.
+      YAB_APP_CACHE: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      # Shares the build folder ci.yml's "Build Yab Dev" job leaves on main.
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-package-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            spm-package-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+
+      - name: Version and build number
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          build="$(date -u +%Y%m%d%H%M)"
+          echo "YAB_BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          echo "PACKAGE_NAME=yab-Dev-$version-$build-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      # A throwaway keychain for this run only, deleted at the end.
+      - name: Import the Developer ID certificate
+        if: env.HAS_CERT == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/yab-signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # In the search list too, so codesign finds the certificate chain.
+          existing=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            existing+=("${line//\"/}")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no Developer ID Application identity"
+            exit 1
+          fi
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      # build.sh signs with YAB_SIGN_IDENTITY from YAB_SIGN_KEYCHAIN, or ad hoc
+      # when it is "-".
+      - name: Build yab Dev
+        run: |
+          if [ -n "${SIGNING_IDENTITY:-}" ]; then
+            export YAB_SIGN_IDENTITY="$SIGNING_IDENTITY" YAB_SIGN_KEYCHAIN="$SIGNING_KEYCHAIN"
+          else
+            export YAB_SIGN_IDENTITY=-
+          fi
+          ./build.sh
+          codesign --verify --deep --strict "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Authority|Signature' || true
+
+      - name: Notarize the app
+        if: env.HAS_CERT == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/notarize.zip"
+          .github/scripts/notarize.sh "$RUNNER_TEMP/notarize.zip"
+          rm -f "$RUNNER_TEMP/notarize.zip"
+          python3 scripts/security/staple_nested.py "$APP"
+          .github/scripts/staple.sh "$APP"
+
+      - name: Pack the disk image and the ZIP
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" "dist/yab Dev.zip"
+          stage="$RUNNER_TEMP/dmg"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          ditto "$APP" "$stage/yab Dev.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname "yab Dev" -srcfolder "$stage" -ov -format UDZO -quiet "dist/yab Dev.dmg"
+          if [ -n "${SIGNING_IDENTITY:-}" ]; then
+            codesign --force --timestamp --keychain "$SIGNING_KEYCHAIN" --sign "$SIGNING_IDENTITY" "dist/yab Dev.dmg"
+          fi
+
+      - name: Notarize the disk image
+        if: env.HAS_CERT == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          .github/scripts/notarize.sh "dist/yab Dev.dmg"
+          .github/scripts/staple.sh "dist/yab Dev.dmg"
+
+      - name: Checksums
+        working-directory: dist
+        run: shasum -a 256 "yab Dev.dmg" "yab Dev.zip" | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+          # Both files are already compressed.
+          compression-level: 0
+
+      - name: Remove the signing keychain
+        if: always() && env.SIGNING_KEYCHAIN != ''
+        run: security delete-keychain "$SIGNING_KEYCHAIN" || true
