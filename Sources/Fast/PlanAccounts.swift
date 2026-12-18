@@ -43,9 +43,14 @@ struct PlanAccount: Codable, Identifiable, Equatable {
     /// An API key's last four letters: this account is that key, kept in
     /// the keychain under its id (AgentKey.secret).
     var tail: String?
+    /// A model endpoint of your own this key is for (CustomEndpoint): where
+    /// its runs go and the model they ask for. Nil for the providers' own.
+    var endpoint: CustomEndpoint?
 
     var usual: Bool { id == cli }
     var keyed: Bool { tail != nil }
+    /// The name its row goes by: the endpoint's, else the plan's.
+    var title: String { endpoint?.name ?? AgentSetupModel.plan(cli) }
 }
 
 /// What an account's plan last said about its limits.
@@ -266,6 +271,12 @@ final class PlanAccounts: ObservableObject {
             // Back to the usual account from a key's: its own key, if any.
             env[AgentKey.anthropic] = AgentKey.claude()
         }
+        if account.endpoint == nil, extras.contains(where: { endpoint in
+            endpoint.endpoint != nil && (env[CustomEndpoint.codexKey] != nil
+                || endpoint.endpoint?.url == env[CustomEndpoint.baseURL]) }) {
+            // Off an endpoint of yours: none of where it sent the runs.
+            for name in CustomEndpoint.envNames { env[name] = nil }
+        }
         return env
     }
 
@@ -281,6 +292,9 @@ final class PlanAccounts: ObservableObject {
         if account.cli == "claude", !account.usual {
             env[Shell.claudeToken] = nil
             env[AgentKey.anthropic] = account.keyed ? secret?(account.id) : nil
+        }
+        if let endpoint = account.endpoint {
+            env = endpoint.apply(to: env, format: .of(account.cli), key: secret?(account.id))
         }
         guard let home = account.home else { return env }
         env[account.cli == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] = home
@@ -1183,13 +1197,81 @@ final class PlanAccounts: ObservableObject {
         return nil
     }
 
+    /// Add Custom Endpoint: a key account of its own that runs on your
+    /// endpoint (CustomEndpoint), checked there once, last in the order.
+    /// Nil when it is in; else why not.
+    func addEndpoint(_ endpoint: CustomEndpoint, format: CustomEndpoint.Format, key: String) async -> String? {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cli = format.cli
+        if all(cli).contains(where: { $0.endpoint?.url == endpoint.url && $0.endpoint?.model == endpoint.model }) {
+            return "\(endpoint.name) with \(endpoint.model) is already here."
+        }
+        let id = cli + ".endpoint." + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6)).lowercased()
+        var account = PlanAccount(id: id, cli: cli, tail: AgentKey.tail(key), endpoint: endpoint)
+        let authority = consent ?? ProviderConsent.shared
+        authority.beginConnection(cli)
+        guard let permit = authority.connectionPermit(cli) else { return CustomEndpoint.refused(endpoint.name) }
+        defer { authority.endConnection(cli, permit: permit) }
+        await authority.settleDisconnects()
+        guard permit.valid else { return CustomEndpoint.refused(endpoint.name) }
+        if let trouble = await take(&account, key, permit: permit) { return trouble }
+        guard permit.valid else { return CustomEndpoint.refused(endpoint.name) }
+        AgentKey.keep(id, key: key)
+        extras.append(account)
+        order = order.filter { !$0.hasPrefix(cli) } + all(cli).map(\.id)
+        signedOut.remove(id); lost.remove(id)
+        save()
+        authority.grant(cli)
+        return nil
+    }
+
+    /// Edit Endpoint: the same account, the same place in the order, a new
+    /// name, address or model, and a new key only when one is given. The
+    /// format stays: it decides which agent runs it.
+    func editEndpoint(_ id: String, _ endpoint: CustomEndpoint, key given: String?) async -> String? {
+        guard var account = account(id), let was = account.endpoint else { return nil }
+        let given = given?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        // The kept key goes only to the server it was saved for: a new
+        // scheme, host or port needs its own.
+        if given == nil, !CustomEndpoint.sameServer(was.url, endpoint.url) { return CustomEndpoint.newServerKey }
+        guard let key = given ?? AgentKey.secret(id) else { return CustomEndpoint.refused(endpoint.name) }
+        account.endpoint = endpoint
+        let authority = consent ?? ProviderConsent.shared
+        authority.beginConnection(account.cli)
+        guard let permit = authority.connectionPermit(account.cli) else { return CustomEndpoint.refused(endpoint.name) }
+        defer { authority.endConnection(account.cli, permit: permit) }
+        await authority.settleDisconnects()
+        guard permit.valid else { return CustomEndpoint.refused(endpoint.name) }
+        if let trouble = await take(&account, key, permit: permit) { return trouble }
+        guard permit.valid else { return CustomEndpoint.refused(endpoint.name) }
+        if given != nil {
+            AgentKey.keep(id, key: key)
+            account.tail = AgentKey.tail(key)
+        }
+        put(account)
+        quotas[id] = nil
+        signedOut.remove(id); lost.remove(id)
+        save()
+        saveQuotas()
+        authority.grant(account.cli)
+        return nil
+    }
+
     /// The provider takes the key, and Codex's own login keeps it in the
     /// account's folder.
     private func take(_ account: inout PlanAccount, _ key: String, permit: ProviderLaunchPermit) async -> String? {
-        switch await AgentKey.check(account.cli, key, permit: permit) {
-        case .refused: return AgentKey.refused(account.cli)
-        case .unreachable: return AgentKey.unreachable(account.cli)
-        case .taken: break
+        if let endpoint = account.endpoint {
+            switch await CustomEndpoint.check(endpoint, .of(account.cli), key: key) {
+            case .refused: return CustomEndpoint.refused(endpoint.name)
+            case .unreachable: return CustomEndpoint.unreachable(endpoint.name)
+            case .taken: break
+            }
+        } else {
+            switch await AgentKey.check(account.cli, key, permit: permit) {
+            case .refused: return AgentKey.refused(account.cli)
+            case .unreachable: return AgentKey.unreachable(account.cli)
+            case .taken: break
+            }
         }
         guard permit.valid else { return AgentKey.refused(account.cli) }
         guard account.cli == "codex" else { return nil }
