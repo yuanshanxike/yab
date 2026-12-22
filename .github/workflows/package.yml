@@ -50,13 +50,8 @@ concurrency:
 jobs:
   package:
     name: Package yab Dev
-    # An Intel runner: GitHub's Apple silicon pools (macos-26, macos-15) left
-    # every run queued until it was cancelled. The build is universal
-    # (YAB_UNIVERSAL=1), so the app still runs natively on Apple silicon; the
-    # second architecture roughly doubles the compile. The next step picks
-    # the newest Xcode 26 on the image, since Yab calls macOS 26 APIs.
-    runs-on: macos-15-intel
-    timeout-minutes: 240
+    runs-on: macos-26
+    timeout-minutes: 90
     env:
       HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
       HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
@@ -70,13 +65,6 @@ jobs:
 
       - name: Toolchain
         run: |
-          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$xcode" ]; then
-            echo "::error::No Xcode 26 on this runner image"
-            ls -d /Applications/Xcode*.app
-            exit 1
-          fi
-          sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
           swift --version
 
@@ -138,8 +126,7 @@ jobs:
           else
             export YAB_SIGN_IDENTITY=-
           fi
-          YAB_UNIVERSAL=1 ./build.sh
-          for f in "$APP/Contents/MacOS/"*; do echo "$(basename "$f"): $(lipo -archs "$f" 2>/dev/null)"; done
+          ./build.sh
           codesign --verify --deep --strict "$APP"
           codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Authority|Signature' || true
 

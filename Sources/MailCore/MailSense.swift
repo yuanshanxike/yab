@@ -706,14 +706,8 @@ public enum MailSense {
         // The model's reading only changes where a thread goes for a
         // stranger's mail (a pitch is Other, `refined`): those are read
         // first, and new ones wait for it; everything else the rules have told.
-        let waits: ((MailSensed, MailMessage, Bool)) -> Bool = { one in one.2 && one.0.kind == .person }
-        // One sum at a time: as a single expression the type checker gives up
-        // on slower Macs (an Intel runner).
-        var queue: [(MailSensed, MailMessage, Bool)] = pending.filter(waits)
-        queue += pending.filter { !waits($0) }
-        queue += behind.filter(waits)
-        queue += behind.filter { !waits($0) }
-        let order = Array(queue.prefix(40))
+        let waits = { (one: (MailSensed, MailMessage, Bool)) in one.2 && one.0.kind == .person }
+        let order = Array((pending.filter(waits) + pending.filter { !waits($0) } + behind.filter(waits) + behind.filter { !waits($0) }).prefix(40))
         var holding = Set(pending.filter(waits).prefix(40).map(\.0.thread))
         await ruled?(holding)
         guard model, !order.isEmpty else {
