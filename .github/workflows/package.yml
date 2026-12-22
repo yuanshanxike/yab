@@ -50,7 +50,10 @@ concurrency:
 jobs:
   package:
     name: Package yab Dev
-    runs-on: macos-26
+    # macos-15 (Apple silicon) rather than macos-26: GitHub's macOS 26 pool
+    # left every run queued until it was cancelled. The next step picks the
+    # newest Xcode 26 on the image, since Yab calls macOS 26 APIs.
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
@@ -65,6 +68,13 @@ jobs:
 
       - name: Toolchain
         run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$xcode" ]; then
+            echo "::error::No Xcode 26 on this runner image"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
           swift --version
 
